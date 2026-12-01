@@ -14,7 +14,7 @@ cp .env.example .env
 npm install
 npm run dev
 ```
-Servidor disponible en `http://localhost:4000` y WebSocket en `ws://localhost:4000/ws`.
+Servidor disponible en `http://localhost:4001` y WebSocket en `ws://localhost:4001/ws`.
 
 ### 2. App Móvil (`client/`)
 ```bash
