@@ -1,0 +1,33 @@
+{
+  "expo": {
+    "name": "ReciclaYa",
+    "slug": "reciclaya-pacifico",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "light",
+    "assetBundlePatterns": [
+      "**/*"
+    ],
+    "ios": {
+      "supportsTablet": true,
+      "infoPlist": {
+        "NSLocationWhenInUseUsageDescription": "ReciclaYa usa tu ubicación para mostrar ecopuntos cercanos y coordinar recolecciones en el Pacífico."
+      }
+    },
+    "android": {
+      "permissions": [
+        "ACCESS_COARSE_LOCATION",
+        "ACCESS_FINE_LOCATION"
+      ]
+    },
+    "plugins": [
+      [
+        "@rnmapbox/maps",
+        {
+          "RNMapboxMapsDownloadToken": "sk.tu_token_descarga_mapbox_aqui"
+        }
+      ],
+      "expo-status-bar"
+    ]
+  }
+}

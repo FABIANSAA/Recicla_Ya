@@ -1,0 +1,121 @@
+import React, { useCallback, useEffect, useState } from 'react';
+import { View, Text, TouchableOpacity, ScrollView, Alert } from 'react-native';
+import { centersApi, metricsApi } from '../../api/reciclayaApi';
+import { SectionCard } from '../../components/CommonComponents';
+import { useAuth } from '../../context/AuthContext';
+
+export function AdminDashboardScreen() {
+  const { logout } = useAuth();
+  const [summary, setSummary] = useState(null);
+  const [centers, setCenters] = useState([]);
+  const [selectedZone, setSelectedZone] = useState('all');
+
+  const loadAdminData = useCallback(async () => {
+    try {
+      const [mRes, cRes] = await Promise.all([
+        metricsApi.summary(),
+        centersApi.list(selectedZone),
+      ]);
+      setSummary(mRes);
+      setCenters(cRes.items || []);
+    } catch (_) {}
+  }, [selectedZone]);
+
+  useEffect(() => {
+    loadAdminData();
+  }, [loadAdminData]);
+
+  async function toggleCenter(center) {
+    try {
+      await centersApi.toggleAvailability(center.id, !center.available);
+      await loadAdminData();
+    } catch (err) {
+      Alert.alert('Error', err.message);
+    }
+  }
+
+  return (
+    <ScrollView className="flex-1 bg-brand-surface px-4 pt-12" contentContainerStyle={{ paddingBottom: 36 }}>
+      <View className="flex-row items-center justify-between mb-4">
+        <View>
+          <Text className="text-xs font-semibold text-brand-primary">Rol Administrador</Text>
+          <Text className="text-xl font-bold text-slate-900">Panel Buenaventura</Text>
+        </View>
+        <TouchableOpacity
+          onPress={logout}
+          className="px-3 py-1.5 rounded-xl bg-white border border-slate-200"
+        >
+          <Text className="text-xs font-semibold text-slate-700">Cerrar sesión</Text>
+        </TouchableOpacity>
+      </View>
+
+      {summary && (
+        <View className="flex-row gap-2 mb-4">
+          <SectionCard className="flex-1">
+            <Text className="text-[11px] text-slate-500">Solicitudes</Text>
+            <Text className="text-xl font-extrabold text-slate-900">
+              {summary.kpis.totalPickups}
+            </Text>
+          </SectionCard>
+          <SectionCard className="flex-1">
+            <Text className="text-[11px] text-slate-500">Atendidas</Text>
+            <Text className="text-xl font-extrabold text-brand-primary">
+              {summary.kpis.completedCount}
+            </Text>
+          </SectionCard>
+          <SectionCard className="flex-1">
+            <Text className="text-[11px] text-slate-500">Kg estimados</Text>
+            <Text className="text-xl font-extrabold text-slate-900">{summary.kpis.totalKg}</Text>
+          </SectionCard>
+        </View>
+      )}
+
+      <SectionCard className="mb-4">
+        <Text className="text-sm font-bold text-slate-900 mb-2">Zonas y filtros</Text>
+        <View className="flex-row flex-wrap gap-2">
+          {['all', 'Pueblo Nuevo', 'Zona Centro', 'La Playita'].map((z) => (
+            <TouchableOpacity
+              key={z}
+              onPress={() => setSelectedZone(z)}
+              className={`px-3 py-1.5 rounded-full ${
+                selectedZone === z ? 'bg-brand-primary' : 'bg-brand-surface'
+              }`}
+            >
+              <Text
+                className={`text-xs font-semibold ${
+                  selectedZone === z ? 'text-white' : 'text-slate-700'
+                }`}
+              >
+                {z === 'all' ? 'Todas las zonas' : z}
+              </Text>
+            </TouchableOpacity>
+          ))}
+        </View>
+      </SectionCard>
+
+      <Text className="text-sm font-bold text-slate-900 mb-2">Puntos de reciclaje</Text>
+      {centers.map((c) => (
+        <SectionCard key={c.id} className="mb-3">
+          <View className="flex-row items-center justify-between">
+            <Text className="text-sm font-bold text-slate-900">{c.name}</Text>
+            <TouchableOpacity
+              onPress={() => toggleCenter(c)}
+              className={`px-3 py-1 rounded-full ${
+                c.available ? 'bg-brand-mint' : 'bg-slate-200'
+              }`}
+            >
+              <Text
+                className={`text-xs font-bold ${
+                  c.available ? 'text-brand-primary' : 'text-slate-600'
+                }`}
+              >
+                {c.available ? 'Disponible' : 'Inactivo'}
+              </Text>
+            </TouchableOpacity>
+          </View>
+          <Text className="text-xs text-slate-500 mt-1">{c.address}</Text>
+        </SectionCard>
+      ))}
+    </ScrollView>
+  );
+}

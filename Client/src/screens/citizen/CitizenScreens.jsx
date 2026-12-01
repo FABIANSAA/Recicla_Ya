@@ -1,0 +1,672 @@
+import React, { useCallback, useEffect, useState } from 'react';
+import {
+  View,
+  Text,
+  TouchableOpacity,
+  ScrollView,
+  TextInput,
+  Alert,
+  RefreshControl,
+} from 'react-native';
+import { centersApi, metricasApi, pickupsApi } from '../../api/reciclayaApi';
+import { useAuth } from '../../context/AuthContext';
+import { usePickupSocket } from '../../hooks/usePickupSocket';
+import { SectionCard, StatusBadge, StepIndicator } from '../../components/CommonComponents';
+import { MapboxCanvas } from '../../components/MapboxCanvas';
+
+const WASTE_OPTIONS = [
+  {
+    id: 'recyclable',
+    title: 'Reciclable',
+    subtitle: 'Plástico, vidrio, papel, cartón y metal',
+    tips: [
+      'Enjuaga los envases antes de entregarlos',
+      'Aplasta botellas y cajas para ahorrar espacio',
+      'Mantén el papel y el cartón secos',
+    ],
+  },
+  {
+    id: 'organic',
+    title: 'Orgánico',
+    subtitle: 'Restos de comida, cáscaras y residuos de jardín',
+    tips: [
+      'Usa una bolsa biodegradable o compostable',
+      'Escurre los líquidos antes de empacar',
+      'Entrégalo el mismo día para evitar olores',
+    ],
+  },
+  {
+    id: 'non_recyclable',
+    title: 'No aprovechable',
+    subtitle: 'Residuos que no se pueden reciclar',
+    tips: [
+      'Usa una bolsa negra bien cerrada',
+      'No lo mezcles con reciclables ni orgánicos',
+      'Separa los objetos cortopunzantes',
+    ],
+  },
+];
+
+const QUANTITY_OPTIONS = [
+  { id: 'low', label: 'Poca', desc: 'Hasta 1 bolsa pequeña (<= 2 kg)' },
+  { id: 'medium', label: 'Media', desc: '2 a 3 bolsas (<= 8 kg)' },
+  { id: 'high', label: 'Bastante', desc: '4 bolsas o más (>= 20 kg o más)' },
+];
+
+export function RecyclingPointsScreen({ navigation }) {
+  const [points, setPoints] = useState([]);
+  const [selected, setSelected] = useState(null);
+  const [loading, setLoading] = useState(false);
+
+  const loadPoints = useCallback(async () => {
+    setLoading(true);
+    try {
+      const res = await centersApi.list('all');
+      const list = res.items || [];
+      setPoints(list);
+      setSelected((prev) => prev || list[0] || null);
+    } catch (_) {
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    loadPoints();
+  }, [loadPoints]);
+
+  return (
+    <View className="flex-1 bg-brand-surface">
+      <View className="px-4 pt-12 pb-3 bg-white border-b border-slate-100">
+        <Text className="text-xl font-bold text-slate-900">Puntos de reciclaje</Text>
+        <Text className="text-xs text-slate-500">
+          {loading ? 'Actualizando puntos...' : 'Puntos disponibles a tu ubicación en Buenaventura'}
+        </Text>
+      </View>
+
+      <MapboxCanvas
+        points={points}
+        selectedPoint={selected}
+        onSelectPoint={(pt) => setSelected(pt)}
+      />
+
+      {selected && (
+        <View className="p-4 bg-white rounded-t-3xl border-t border-slate-100">
+          <View className="flex-row items-center justify-between">
+            <Text className="text-base font-bold text-slate-900">{selected.name}</Text>
+            <View className="px-3 py-1 rounded-full bg-brand-mint">
+              <Text className="text-xs font-semibold text-brand-primary">
+                {selected.available ? 'Disponible' : 'Cerrado'}
+              </Text>
+            </View>
+          </View>
+          <Text className="text-xs text-slate-500 mt-1">
+            A {selected.distanceKm ?? 0.8} km de tu ubicación · {selected.address}
+          </Text>
+
+          <TouchableOpacity
+            onPress={() => navigation.navigate('PointDetail', { point: selected })}
+            className="mt-3 py-3.5 rounded-xl bg-brand-primary items-center"
+          >
+            <Text className="text-sm font-bold text-white">Ver ficha del punto</Text>
+          </TouchableOpacity>
+        </View>
+      )}
+    </View>
+  );
+}
+
+export function PointDetailScreen({ route, navigation }) {
+  const { point } = route.params;
+
+  return (
+    <ScrollView className="flex-1 bg-brand-surface px-4 pt-12">
+      <TouchableOpacity onPress={() => navigation.goBack()} className="mb-4">
+        <Text className="text-sm font-semibold text-brand-primary">&lt; Volver</Text>
+      </TouchableOpacity>
+
+      <SectionCard>
+        <View className="flex-row items-center justify-between mb-2">
+          <Text className="text-xl font-bold text-slate-900">{point.name}</Text>
+          <View className="px-3 py-1 rounded-full bg-brand-mint">
+            <Text className="text-xs font-semibold text-brand-primary">
+              {point.available ? 'Disponible' : 'Cerrado'}
+            </Text>
+          </View>
+        </View>
+
+        <Text className="text-xs font-bold text-slate-700 mt-3">Residuos que recibe:</Text>
+        <Text className="text-sm text-slate-600 mt-0.5">
+          {(point.materials || []).join(', ')}
+        </Text>
+
+        <Text className="text-xs font-bold text-slate-700 mt-3">Horario:</Text>
+        <Text className="text-sm text-slate-600 mt-0.5">{point.schedule}</Text>
+
+        <Text className="text-xs font-bold text-slate-700 mt-3">Ubicación:</Text>
+        <Text className="text-sm text-slate-600 mt-0.5">{point.address}</Text>
+
+        <Text className="text-xs font-bold text-slate-700 mt-3">Distancia:</Text>
+        <Text className="text-sm text-slate-600 mt-0.5">
+          {point.distanceKm ?? 0.8} km desde tu ubicación
+        </Text>
+
+        <TouchableOpacity
+          onPress={() =>
+            Alert.alert(
+              'Ruta hacia el punto',
+              `Coordenadas Mapbox: [${point.lng}, ${point.lat}] en ${point.address}`
+            )
+          }
+          className="mt-5 py-3.5 rounded-xl bg-brand-primary items-center"
+        >
+          <Text className="text-white font-bold text-sm">Cómo llegar</Text>
+        </TouchableOpacity>
+      </SectionCard>
+    </ScrollView>
+  );
+}
+
+export function CreatePickupWizard({ navigation }) {
+  const { user } = useAuth();
+  const [step, setStep] = useState(1);
+  const [wasteType, setWasteType] = useState('recyclable');
+  const [quantityLevel, setQuantityLevel] = useState('low');
+  const [address, setAddress] = useState('Barrio Pueblo Nuevo, Calle 5 #12-30');
+  const [description, setDescription] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+  const [createdPickup, setCreatedPickup] = useState(null);
+  const [clientRequestId] = useState(`req_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`);
+
+  const selectedWaste = WASTE_OPTIONS.find((w) => w.id === wasteType) || WASTE_OPTIONS[0];
+  const selectedQty = QUANTITY_OPTIONS.find((q) => q.id === quantityLevel) || QUANTITY_OPTIONS[0];
+
+  async function handleSubmit() {
+    setSubmitting(true);
+    try {
+      const created = await pickupsApi.create({
+        userId: user?.id || 'usr_citizen_1',
+        wasteType,
+        quantityLevel,
+        address,
+        description,
+        clientRequestId,
+      });
+      setCreatedPickup(created);
+      setStep(4);
+    } catch (err) {
+      Alert.alert('Error al enviar', err.message || 'Verifica la conexión con el servidor.');
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  return (
+    <ScrollView className="flex-1 bg-brand-surface px-4 pt-12" contentContainerStyle={{ paddingBottom: 40 }}>
+      <View className="flex-row items-center justify-between mb-2">
+        <TouchableOpacity onPress={() => (step > 1 && step < 4 ? setStep(step - 1) : navigation.goBack())}>
+          <Text className="text-sm font-semibold text-brand-primary">&lt; Volver</Text>
+        </TouchableOpacity>
+        {step < 4 && (
+          <TouchableOpacity onPress={() => navigation.goBack()}>
+            <Text className="text-xs font-semibold text-slate-500">Cancelar</Text>
+          </TouchableOpacity>
+        )}
+      </View>
+
+      {step <= 3 && (
+        <>
+          <Text className="text-xl font-bold text-slate-900">Nueva solicitud</Text>
+          <Text className="text-xs text-slate-500">
+            Paso {step} de 3 ·{' '}
+            {step === 1
+              ? 'Tipo de residuo'
+              : step === 2
+              ? 'Cantidad y detalles'
+              : 'Confirma tu solicitud'}
+          </Text>
+          <StepIndicator currentStep={step} />
+        </>
+      )}
+
+      {step === 1 && (
+        <View className="gap-3">
+          {WASTE_OPTIONS.map((opt) => {
+            const active = opt.id === wasteType;
+            return (
+              <TouchableOpacity
+                key={opt.id}
+                onPress={() => setWasteType(opt.id)}
+                className={`p-4 rounded-2xl border ${
+                  active ? 'bg-white border-brand-primary' : 'bg-white border-slate-200'
+                }`}
+              >
+                <View className="flex-row items-center justify-between">
+                  <Text className="text-base font-bold text-slate-900">{opt.title}</Text>
+                  <View
+                    className={`w-5 h-5 rounded-full border-2 items-center justify-center ${
+                      active ? 'border-brand-primary' : 'border-slate-300'
+                    }`}
+                  >
+                    {active && <View className="w-2.5 h-2.5 rounded-full bg-brand-primary" />}
+                  </View>
+                </View>
+                <Text className="text-xs text-slate-500 mt-1">{opt.subtitle}</Text>
+              </TouchableOpacity>
+            );
+          })}
+
+          <View className="p-4 rounded-2xl bg-brand-mint border border-emerald-200 mt-1">
+            <Text className="text-xs font-bold text-brand-dark mb-1.5">
+              Así lo entregas · {selectedWaste.title}
+            </Text>
+            {selectedWaste.tips.map((tip) => (
+              <Text key={tip} className="text-xs text-slate-700 leading-5">
+                - {tip}
+              </Text>
+            ))}
+          </View>
+
+          <TouchableOpacity
+            onPress={() => setStep(2)}
+            className="mt-2 py-3.5 rounded-xl bg-brand-primary items-center"
+          >
+            <Text className="text-white font-bold">Siguiente</Text>
+          </TouchableOpacity>
+        </View>
+      )}
+
+      {step === 2 && (
+        <View className="gap-4">
+          <SectionCard>
+            <Text className="text-sm font-bold text-slate-900 mb-2">Cantidad estimada</Text>
+            <View className="flex-row gap-2 mb-3">
+              {QUANTITY_OPTIONS.map((q) => {
+                const active = q.id === quantityLevel;
+                return (
+                  <TouchableOpacity
+                    key={q.id}
+                    onPress={() => setQuantityLevel(q.id)}
+                    className={`flex-1 py-2.5 rounded-xl items-center border ${
+                      active
+                        ? 'bg-brand-primary border-brand-primary'
+                        : 'bg-slate-50 border-slate-200'
+                    }`}
+                  >
+                    <Text
+                      className={`text-xs font-bold ${active ? 'text-white' : 'text-slate-700'}`}
+                    >
+                      {q.label}
+                    </Text>
+                  </TouchableOpacity>
+                );
+              })}
+            </View>
+            <View className="p-3 rounded-xl bg-brand-surface">
+              <Text className="text-xs font-semibold text-slate-800">{selectedQty.desc}</Text>
+            </View>
+
+            <Text className="text-xs font-bold text-slate-700 mt-4 mb-1">
+              Ubicación de recolección
+            </Text>
+            <TextInput
+              value={address}
+              onChangeText={setAddress}
+              className="bg-brand-surface border border-slate-200 rounded-xl px-3 py-2.5 text-sm text-slate-900"
+            />
+
+            <Text className="text-xs font-bold text-slate-700 mt-4 mb-1">
+              Descripción (opcional)
+            </Text>
+            <TextInput
+              value={description}
+              onChangeText={setDescription}
+              placeholder="Ej: Bolsas de plástico y cartón"
+              multiline
+              className="bg-brand-surface border border-slate-200 rounded-xl px-3 py-2.5 text-sm text-slate-900"
+            />
+          </SectionCard>
+
+          <TouchableOpacity
+            onPress={() => setStep(3)}
+            className="py-3.5 rounded-xl bg-brand-primary items-center"
+          >
+            <Text className="text-white font-bold">Siguiente</Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            onPress={() => setStep(1)}
+            className="py-3 rounded-xl bg-white border border-slate-200 items-center"
+          >
+            <Text className="text-slate-700 font-semibold">Atrás</Text>
+          </TouchableOpacity>
+        </View>
+      )}
+
+      {step === 3 && (
+        <View className="gap-4">
+          <SectionCard>
+            <Text className="text-xs text-slate-500">Tipo de residuo</Text>
+            <Text className="text-base font-bold text-brand-primary mb-3">
+              {selectedWaste.title}
+            </Text>
+
+            <Text className="text-xs text-slate-500">Cantidad estimada</Text>
+            <Text className="text-sm font-semibold text-slate-900 mb-3">
+              {selectedQty.label} — {selectedQty.desc}
+            </Text>
+
+            <Text className="text-xs text-slate-500">Ubicación</Text>
+            <Text className="text-sm font-semibold text-slate-900 mb-3">{address}</Text>
+
+            <Text className="text-xs text-slate-500">Descripción</Text>
+            <Text className="text-sm text-slate-800 mb-3">
+              {description.trim() || 'Sin descripción adicional'}
+            </Text>
+
+            <View className="p-3 rounded-xl bg-brand-mint">
+              <Text className="text-xs text-brand-dark">
+                Un recolector será asignado a tu ruta y podrás seguirlo en tiempo real.
+              </Text>
+            </View>
+          </SectionCard>
+
+          <TouchableOpacity
+            onPress={handleSubmit}
+            disabled={submitting}
+            className="py-4 rounded-xl bg-brand-primary items-center"
+          >
+            <Text className="text-white font-bold">
+              {submitting ? 'Enviando...' : 'Enviar solicitud'}
+            </Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            onPress={() => setStep(2)}
+            className="py-3 rounded-xl bg-white border border-slate-200 items-center"
+          >
+            <Text className="text-slate-700 font-semibold">Atrás</Text>
+          </TouchableOpacity>
+        </View>
+      )}
+
+      {step === 4 && createdPickup && (
+        <SectionCard className="items-center mt-6 py-8">
+          <View className="w-14 h-14 rounded-full bg-brand-mint items-center justify-center mb-4">
+            <Text className="text-2xl font-bold text-brand-primary">✓</Text>
+          </View>
+          <Text className="text-xl font-bold text-slate-900">¡Solicitud enviada!</Text>
+          <Text className="text-xs font-bold text-brand-primary mt-1">{createdPickup.code}</Text>
+          <Text className="text-sm text-slate-600 text-center mt-2">
+            {createdPickup.wasteLabel} · {createdPickup.quantityLabel}
+          </Text>
+          <Text className="text-xs text-slate-500 text-center mt-1">{createdPickup.address}</Text>
+
+          <TouchableOpacity
+            onPress={() => navigation.navigate('CitizenTabs', { screen: 'Solicitudes' })}
+            className="mt-6 w-full py-3.5 rounded-xl bg-brand-primary items-center"
+          >
+            <Text className="text-white font-bold">Ver mis solicitudes</Text>
+          </TouchableOpacity>
+        </SectionCard>
+      )}
+    </ScrollView>
+  );
+}
+
+export function MyPickupsScreen({ navigation }) {
+  const [filter, setFilter] = useState('all');
+  const [items, setItems] = useState([]);
+  const [refreshing, setRefreshing] = useState(false);
+
+  const loadPickups = useCallback(async () => {
+    setRefreshing(true);
+    try {
+      const res = await pickupsApi.list({ status: filter });
+      setItems(res.items || []);
+    } catch (_) {
+    } finally {
+      setRefreshing(false);
+    }
+  }, [filter]);
+
+  useEffect(() => {
+    loadPickups();
+  }, [loadPickups]);
+
+  usePickupSocket({
+    onEvent: (ev) => {
+      if (ev.type === 'pickup:status_changed' || ev.type === 'pickup:created') {
+        loadPickups();
+      }
+    },
+  });
+
+  const tabs = [
+    { key: 'all', label: 'Todas' },
+    { key: 'pending', label: 'Pendientes' },
+    { key: 'in_progress', label: 'En proceso' },
+    { key: 'completed', label: 'Atendidas' },
+  ];
+
+  return (
+    <View className="flex-1 bg-brand-surface pt-12">
+      <View className="px-4 mb-3">
+        <Text className="text-xl font-bold text-slate-900">Mis solicitudes</Text>
+        <Text className="text-xs text-slate-500">Historial y estado de tus recolecciones</Text>
+
+        <ScrollView horizontal showsHorizontalScrollIndicator={false} className="mt-3">
+          <View className="flex-row gap-2">
+            {tabs.map((t) => {
+              const active = filter === t.key;
+              return (
+                <TouchableOpacity
+                  key={t.key}
+                  onPress={() => setFilter(t.key)}
+                  className={`px-3.5 py-1.5 rounded-full ${
+                    active ? 'bg-brand-primary' : 'bg-white border border-slate-200'
+                  }`}
+                >
+                  <Text
+                    className={`text-xs font-semibold ${
+                      active ? 'text-white' : 'text-slate-700'
+                    }`}
+                  >
+                    {t.label}
+                  </Text>
+                </TouchableOpacity>
+              );
+            })}
+          </View>
+        </ScrollView>
+      </View>
+
+      <ScrollView
+        className="flex-1 px-4"
+        refreshControl={<RefreshControl refreshing={refreshing} onRefresh={loadPickups} />}
+      >
+        {items.map((item) => (
+          <TouchableOpacity
+            key={item.id}
+            onPress={() => navigation.navigate('PickupDetail', { pickupId: item.id })}
+            className="bg-white rounded-2xl p-4 mb-3 border border-slate-100"
+          >
+            <View className="flex-row items-center justify-between">
+              <Text className="text-sm font-bold text-slate-900">{item.code}</Text>
+              <StatusBadge status={item.status} />
+            </View>
+            <Text className="text-xs text-slate-600 mt-1">
+              {item.wasteLabel} · {item.zone}
+            </Text>
+            <Text className="text-xs text-slate-400 mt-1">{item.address}</Text>
+          </TouchableOpacity>
+        ))}
+      </ScrollView>
+
+      <View className="p-4 bg-white border-t border-slate-100">
+        <TouchableOpacity
+          onPress={() => navigation.navigate('CreatePickup')}
+          className="py-3.5 rounded-xl bg-brand-primary items-center"
+        >
+          <Text className="text-white font-bold">Nueva solicitud</Text>
+        </TouchableOpacity>
+      </View>
+    </View>
+  );
+}
+
+export function PickupDetailScreen({ route, navigation }) {
+  const { pickupId } = route.params;
+  const [pickup, setPickup] = useState(null);
+
+  const loadDetail = useCallback(async () => {
+    try {
+      const data = await pickupsApi.getById(pickupId);
+      setPickup(data);
+    } catch (_) {}
+  }, [pickupId]);
+
+  useEffect(() => {
+    loadDetail();
+  }, [loadDetail]);
+
+  const { connected, lastLocation } = usePickupSocket({
+    pickupId,
+    routeId: pickup?.routeId,
+    onEvent: (ev) => {
+      if (ev.type === 'pickup:status_changed' && ev.payload?.pickupId === pickupId) {
+        loadDetail();
+      }
+    },
+  });
+
+  if (!pickup) {
+    return (
+      <View className="flex-1 bg-brand-surface pt-14 px-4">
+        <TouchableOpacity onPress={() => navigation.goBack()}>
+          <Text className="text-brand-primary font-semibold">&lt; Volver</Text>
+        </TouchableOpacity>
+        <Text className="mt-6 text-slate-500">Cargando solicitud...</Text>
+      </View>
+    );
+  }
+
+  const liveCoords = lastLocation || pickup.collectorLocation;
+
+  return (
+    <ScrollView className="flex-1 bg-brand-surface px-4 pt-12">
+      <TouchableOpacity onPress={() => navigation.goBack()} className="mb-4">
+        <Text className="text-sm font-semibold text-brand-primary">&lt; Volver</Text>
+      </TouchableOpacity>
+
+      <SectionCard className="mb-4">
+        <View className="flex-row items-center justify-between mb-2">
+          <Text className="text-lg font-bold text-slate-900">{pickup.code}</Text>
+          <StatusBadge status={pickup.status} />
+        </View>
+        <Text className="text-sm text-slate-700">Tipo de residuo: {pickup.wasteLabel}</Text>
+        <Text className="text-sm text-slate-700 mt-1">Cantidad: {pickup.quantityRange}</Text>
+        <Text className="text-sm text-slate-700 mt-1">Zona: {pickup.zone}</Text>
+        <Text className="text-sm text-slate-700 mt-1">Dirección: {pickup.address}</Text>
+        <Text className="text-xs text-slate-400 mt-1">
+          WS en vivo: {connected ? 'Conectado (10s)' : 'Reconectando...'}
+        </Text>
+      </SectionCard>
+
+      {pickup.status === 'in_progress' && (
+        <View className="h-44 rounded-2xl overflow-hidden mb-4 border border-slate-200">
+          <MapboxCanvas
+            points={[{ id: pickup.id, name: pickup.code, lat: pickup.lat, lng: pickup.lng }]}
+            selectedPoint={{ id: pickup.id, name: pickup.code }}
+            liveLocation={liveCoords}
+          />
+        </View>
+      )}
+
+      <SectionCard className="mb-8">
+        <Text className="text-sm font-bold text-slate-900 mb-3">Historial de estados</Text>
+        {(pickup.history || []).map((h, i) => (
+          <View key={`${h.status}-${i}`} className="flex-row items-start mb-3">
+            <View className="w-6 h-6 rounded-full bg-brand-mint items-center justify-center mr-3">
+              <Text className="text-xs font-bold text-brand-primary">{i + 1}</Text>
+            </View>
+            <View className="flex-1">
+              <Text className="text-sm font-bold text-slate-800">{h.label}</Text>
+              <Text className="text-xs text-slate-500">{h.note}</Text>
+            </View>
+          </View>
+        ))}
+      </SectionCard>
+    </ScrollView>
+  );
+}
+
+export function CitizenHomeScreen({ navigation }) {
+  const { user, logout, updateUserProfile } = useAuth();
+  const [summary, setSummary] = useState(null);
+
+  useEffect(() => {
+    metricasApi.resumen()
+      .then((data) => setSummary(data ?? {}))
+      .catch(() => setSummary({}));
+  }, []);
+
+  const displayName = user?.nombre || user?.name || 'Ciudadano';
+  const displayEmail = user?.correo || user?.email || 'Sin correo';
+  const currentZone = user?.zona || user?.zone || 'Pueblo Nuevo';
+
+  return (
+    <ScrollView className="flex-1 bg-brand-surface px-4 pt-12" contentContainerStyle={{ paddingBottom: 32 }}>
+      <View className="flex-row items-center justify-between mb-4">
+        <View>
+          <Text className="text-xs text-slate-500">Buenaventura · Pacífico</Text>
+          <Text className="text-xl font-bold text-slate-900">
+            Hola, {displayName}
+          </Text>
+        </View>
+        <TouchableOpacity
+          onPress={logout}
+          className="px-3 py-1.5 rounded-xl bg-white border border-slate-200"
+        >
+          <Text className="text-xs font-semibold text-slate-700">Cerrar sesión</Text>
+        </TouchableOpacity>
+      </View>
+
+      <SectionCard className="mb-4 bg-brand-dark">
+        <Text className="text-white font-bold text-base">Solicita tu recolección hoy</Text>
+        <Text className="text-emerald-100 text-xs mt-1">
+          Separa tus residuos y sigue el estado de tu recolección en tiempo real.
+        </Text>
+        <TouchableOpacity
+          onPress={() => navigation.navigate('CreatePickup')}
+          className="mt-4 py-3 rounded-xl bg-brand-lime items-center"
+        >
+          <Text className="text-brand-dark font-bold text-sm">Crear nueva solicitud</Text>
+        </TouchableOpacity>
+      </SectionCard>
+
+      <SectionCard className="mb-4">
+        <Text className="text-sm font-bold text-slate-900 mb-2">Notificaciones recientes</Text>
+        {(summary?.notifications || []).slice(0, 3).map((n) => (
+          <View key={n.id} className="py-2 border-b border-slate-100">
+            <Text className="text-xs font-semibold text-slate-800">{n.title}</Text>
+            <Text className="text-[11px] text-slate-400">{n.timeLabel}</Text>
+          </View>
+        ))}
+      </SectionCard>
+
+      <SectionCard>
+        <Text className="text-sm font-bold text-slate-900 mb-2">Mi perfil</Text>
+        <Text className="text-xs text-slate-600">Correo: {displayEmail}</Text>
+        <Text className="text-xs text-slate-600 mt-1">Zona: {currentZone}</Text>
+        <TouchableOpacity
+          onPress={() => {
+            const nextZone = currentZone === 'Pueblo Nuevo' ? 'Zona Centro' : 'Pueblo Nuevo';
+            updateUserProfile({ zona: nextZone, zone: nextZone });
+          }}
+          className="mt-3 py-2.5 rounded-xl bg-brand-mint items-center"
+        >
+          <Text className="text-xs font-bold text-brand-primary">Guardar cambios de zona</Text>
+        </TouchableOpacity>
+      </SectionCard>
+    </ScrollView>
+  );
+}

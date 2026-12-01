@@ -1,0 +1,168 @@
+import React, { useCallback, useEffect, useState } from 'react';
+import { View, Text, TouchableOpacity, ScrollView, Alert } from 'react-native';
+import { metricsApi, pickupsApi, routesApi } from '../../api/reciclayaApi';
+import { useCollectorTracker } from '../../hooks/useCollectorTracker';
+import { SectionCard, StatusBadge } from '../../components/CommonComponents';
+import { useAuth } from '../../context/AuthContext';
+
+export function ManagerConsoleScreen() {
+  const { logout } = useAuth();
+  const [pickups, setPickups] = useState([]);
+  const [routes, setRoutes] = useState([]);
+  const [summary, setSummary] = useState(null);
+  const [selectedRouteId, setSelectedRouteId] = useState('rt_pueblo_nuevo');
+  const [activePickupId, setActivePickupId] = useState('pkp_4821');
+  const [trackingEnabled, setTrackingEnabled] = useState(true);
+
+  const loadData = useCallback(async () => {
+    try {
+      const [pRes, rRes, mRes] = await Promise.all([
+        pickupsApi.list({ status: 'all' }),
+        routesApi.list(),
+        metricsApi.summary(),
+      ]);
+      setPickups(pRes.items || []);
+      setRoutes(rRes.items || []);
+      setSummary(mRes);
+    } catch (_) {}
+  }, []);
+
+  useEffect(() => {
+    loadData();
+  }, [loadData]);
+
+  const { isTracking, lastSentAt, lastCoords } = useCollectorTracker({
+    enabled: trackingEnabled,
+    routeId: selectedRouteId,
+    activePickupId,
+  });
+
+  async function handleStatusChange(pickup, nextStatus, confirmationMsg) {
+    try {
+      await pickupsApi.updateStatus(pickup.id, nextStatus, confirmationMsg);
+      if (nextStatus === 'in_progress') {
+        setActivePickupId(pickup.id);
+        setTrackingEnabled(true);
+      }
+      await loadData();
+      Alert.alert('Actualizado', confirmationMsg);
+    } catch (err) {
+      Alert.alert('Aviso', err.message);
+    }
+  }
+
+  return (
+    <ScrollView className="flex-1 bg-brand-surface px-4 pt-12" contentContainerStyle={{ paddingBottom: 36 }}>
+      <View className="flex-row items-center justify-between mb-4">
+        <View>
+          <Text className="text-xs font-semibold text-brand-primary">Rol Gestor · Pacífico</Text>
+          <Text className="text-xl font-bold text-slate-900">Operación y Rutas</Text>
+        </View>
+        <TouchableOpacity
+          onPress={logout}
+          className="px-3 py-1.5 rounded-xl bg-white border border-slate-200"
+        >
+          <Text className="text-xs font-semibold text-slate-700">Salir</Text>
+        </TouchableOpacity>
+      </View>
+
+      <SectionCard className="mb-4">
+        <View className="flex-row items-center justify-between">
+          <Text className="text-sm font-bold text-slate-900">Rastreo GPS cada 10s</Text>
+          <TouchableOpacity
+            onPress={() => setTrackingEnabled((v) => !v)}
+            className={`px-3 py-1.5 rounded-full ${
+              trackingEnabled ? 'bg-brand-primary' : 'bg-slate-200'
+            }`}
+          >
+            <Text
+              className={`text-xs font-bold ${
+                trackingEnabled ? 'text-white' : 'text-slate-700'
+              }`}
+            >
+              {isTracking ? 'Activo (10s)' : 'Pausado'}
+            </Text>
+          </TouchableOpacity>
+        </View>
+        <Text className="text-xs text-slate-500 mt-1">
+          Último envío: {lastSentAt ? new Date(lastSentAt).toLocaleTimeString() : 'Pendiente'}
+        </Text>
+        {lastCoords && (
+          <Text className="text-xs text-slate-600 mt-0.5">
+            Coords: {lastCoords.lat.toFixed(4)}, {lastCoords.lng.toFixed(4)}
+          </Text>
+        )}
+      </SectionCard>
+
+      <SectionCard className="mb-4">
+        <Text className="text-sm font-bold text-slate-900 mb-2">Rutas asignadas</Text>
+        <View className="flex-row flex-wrap gap-2">
+          {routes.map((r) => {
+            const active = r.id === selectedRouteId;
+            return (
+              <TouchableOpacity
+                key={r.id}
+                onPress={() => setSelectedRouteId(r.id)}
+                className={`px-3 py-2 rounded-xl border ${
+                  active ? 'bg-brand-primary border-brand-primary' : 'bg-white border-slate-200'
+                }`}
+              >
+                <Text className={`text-xs font-bold ${active ? 'text-white' : 'text-slate-700'}`}>
+                  {r.name}
+                </Text>
+              </TouchableOpacity>
+            );
+          })}
+        </View>
+      </SectionCard>
+
+      <Text className="text-sm font-bold text-slate-900 mb-2">Solicitudes asignables</Text>
+      {pickups.map((p) => (
+        <SectionCard key={p.id} className="mb-3">
+          <View className="flex-row items-center justify-between">
+            <Text className="text-sm font-bold text-slate-900">
+              {p.code} · {p.wasteLabel}
+            </Text>
+            <StatusBadge status={p.status} />
+          </View>
+          <Text className="text-xs text-slate-500 mt-1">
+            {p.zone} — {p.address}
+          </Text>
+
+          <View className="flex-row gap-2 mt-3">
+            {p.status === 'pending' && (
+              <TouchableOpacity
+                onPress={() =>
+                  handleStatusChange(p, 'in_progress', 'Solicitud aceptada y puesta en proceso')
+                }
+                className="flex-1 py-2.5 rounded-xl bg-brand-primary items-center"
+              >
+                <Text className="text-xs font-bold text-white">Aceptar solicitud</Text>
+              </TouchableOpacity>
+            )}
+            {p.status === 'in_progress' && (
+              <TouchableOpacity
+                onPress={() =>
+                  handleStatusChange(p, 'completed', 'Recolección registrada exitosamente')
+                }
+                className="flex-1 py-2.5 rounded-xl bg-emerald-600 items-center"
+              >
+                <Text className="text-xs font-bold text-white">Registrar recolección</Text>
+              </TouchableOpacity>
+            )}
+          </View>
+        </SectionCard>
+      ))}
+
+      {summary && (
+        <SectionCard>
+          <Text className="text-sm font-bold text-slate-900 mb-1">Métricas ambientales</Text>
+          <Text className="text-xs text-slate-600">
+            Volumen estimado total: {summary.kpis.totalKg} kg · Atendidas:{' '}
+            {summary.kpis.completedCount}
+          </Text>
+        </SectionCard>
+      )}
+    </ScrollView>
+  );
+}
