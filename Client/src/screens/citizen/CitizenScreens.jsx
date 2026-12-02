@@ -13,6 +13,7 @@ import { useAuth } from '../../context/AuthContext';
 import { getSesionActual } from '../../context/sessionStore';
 import { usePickupSocket } from '../../hooks/usePickupSocket';
 import { SectionCard, StatusBadge, StepIndicator } from '../../components/CommonComponents';
+import { AsignarGestorPanel } from '../../components/AsignarGestorPanel';
 import { MapboxCanvas } from '../../components/MapboxCanvas';
 
 const WASTE_OPTIONS = [
@@ -52,6 +53,12 @@ const QUANTITY_OPTIONS = [
   { id: 'low', label: 'Poca', desc: 'Hasta 1 bolsa pequeña (<= 2 kg)' },
   { id: 'medium', label: 'Media', desc: '2 a 3 bolsas (<= 8 kg)' },
   { id: 'high', label: 'Bastante', desc: '4 bolsas o más (>= 20 kg o más)' },
+];
+
+const STATUS_ACTIONS = [
+  { key: 'assigned', label: 'Asignada' },
+  { key: 'in_progress', label: 'En proceso' },
+  { key: 'completed', label: 'Culminar (Atendida)' },
 ];
 
 export function RecyclingPointsScreen({ navigation }) {
@@ -262,7 +269,7 @@ export function CreatePickupWizard({ navigation }) {
             </Text>
             {selectedWaste.tips.map((tip) => (
               <Text key={tip} className="text-xs text-slate-700 leading-5">
-- {tip}
+                - {tip}
               </Text>
             ))}
           </View>
@@ -533,7 +540,13 @@ export function MyPickupsScreen({ navigation }) {
 
 export function PickupDetailScreen({ route, navigation }) {
   const { pickupId } = route.params;
+  const { user } = useAuth();
+  const sesion = typeof getSesionActual === 'function' ? getSesionActual() : {};
+  const rolActual = String(user?.rol || user?.role || sesion?.rol || '').toLowerCase();
+  const canManage = rolActual === 'administrador' || rolActual === 'admin' || rolActual === 'gestor';
+
   const [pickup, setPickup] = useState(null);
+  const [updatingStatus, setUpdatingStatus] = useState(false);
 
   const loadDetail = useCallback(async () => {
     try {
@@ -556,6 +569,20 @@ export function PickupDetailScreen({ route, navigation }) {
     },
   });
 
+  async function handleChangeStatus(nextStatus) {
+    if (!pickup?.id || updatingStatus) return;
+    setUpdatingStatus(true);
+    try {
+      await pickupsApi.updateStatus(pickup.id, nextStatus);
+      await loadDetail();
+      Alert.alert('Estado actualizado', 'La solicitud cambió de estado correctamente.');
+    } catch (err) {
+      Alert.alert('Error al cambiar estado', err.message || 'No se pudo actualizar el estado.');
+    } finally {
+      setUpdatingStatus(false);
+    }
+  }
+
   if (!pickup) {
     return (
       <View className="flex-1 bg-brand-surface pt-14 px-4">
@@ -570,7 +597,10 @@ export function PickupDetailScreen({ route, navigation }) {
   const liveCoords = lastLocation || pickup.collectorLocation;
 
   return (
-    <ScrollView className="flex-1 bg-brand-surface px-4 pt-12">
+    <ScrollView
+      className="flex-1 bg-brand-surface px-4 pt-12"
+      contentContainerStyle={{ paddingBottom: 36 }}
+    >
       <TouchableOpacity onPress={() => navigation.goBack()} className="mb-4">
         <Text className="text-sm font-semibold text-brand-primary">&lt; Volver</Text>
       </TouchableOpacity>
@@ -588,6 +618,41 @@ export function PickupDetailScreen({ route, navigation }) {
           WS en vivo: {connected ? 'Conectado (10s)' : 'Reconectando...'}
         </Text>
       </SectionCard>
+
+      {canManage && (
+        <SectionCard className="mb-4">
+          <Text className="text-sm font-bold text-slate-900 mb-2">Gestión de solicitud</Text>
+
+          <AsignarGestorPanel solicitud={pickup} onActualizado={loadDetail} />
+
+          <Text className="text-xs font-bold text-slate-700 mt-4 mb-2">Cambiar estado:</Text>
+          <View className="flex-row flex-wrap gap-2">
+            {STATUS_ACTIONS.map((act) => {
+              const active = pickup.status === act.key;
+              return (
+                <TouchableOpacity
+                  key={act.key}
+                  disabled={updatingStatus || active}
+                  onPress={() => handleChangeStatus(act.key)}
+                  className={`px-3 py-2 rounded-xl border ${
+                    active
+                      ? 'bg-brand-mint border-brand-primary'
+                      : 'bg-white border-slate-300'
+                  }`}
+                >
+                  <Text
+                    className={`text-xs font-bold ${
+                      active ? 'text-brand-primary' : 'text-slate-800'
+                    }`}
+                  >
+                    {updatingStatus ? 'Actualizando...' : act.label}
+                  </Text>
+                </TouchableOpacity>
+              );
+            })}
+          </View>
+        </SectionCard>
+      )}
 
       {pickup.status === 'in_progress' && (
         <View className="h-44 rounded-2xl overflow-hidden mb-4 border border-slate-200">
