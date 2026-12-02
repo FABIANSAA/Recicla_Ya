@@ -10,6 +10,7 @@ import {
 } from 'react-native';
 import { centersApi, metricasApi, pickupsApi } from '../../api/reciclayaApi';
 import { useAuth } from '../../context/AuthContext';
+import { getSesionActual } from '../../context/sessionStore';
 import { usePickupSocket } from '../../hooks/usePickupSocket';
 import { SectionCard, StatusBadge, StepIndicator } from '../../components/CommonComponents';
 import { MapboxCanvas } from '../../components/MapboxCanvas';
@@ -261,7 +262,7 @@ export function CreatePickupWizard({ navigation }) {
             </Text>
             {selectedWaste.tips.map((tip) => (
               <Text key={tip} className="text-xs text-slate-700 leading-5">
-                - {tip}
+- {tip}
               </Text>
             ))}
           </View>
@@ -413,6 +414,10 @@ export function CreatePickupWizard({ navigation }) {
 
 export function MyPickupsScreen({ navigation }) {
   const { user } = useAuth();
+  const sesion = typeof getSesionActual === 'function' ? getSesionActual() : {};
+  const rolActual = String(user?.rol || user?.role || sesion?.rol || '').toLowerCase();
+  const isAdmin = rolActual === 'administrador' || rolActual === 'admin';
+
   const [filter, setFilter] = useState('all');
   const [items, setItems] = useState([]);
   const [refreshing, setRefreshing] = useState(false);
@@ -420,13 +425,17 @@ export function MyPickupsScreen({ navigation }) {
   const loadPickups = useCallback(async () => {
     setRefreshing(true);
     try {
-      const res = await pickupsApi.list({ status: filter, userId: user?.id });
+      const params = { status: filter };
+      if (!isAdmin && user?.id) {
+        params.userId = user.id;
+      }
+      const res = await pickupsApi.list(params);
       setItems(res.items || []);
     } catch (_) {
     } finally {
       setRefreshing(false);
     }
-  }, [filter, user?.id]);
+  }, [filter, isAdmin, user?.id]);
 
   useEffect(() => {
     loadPickups();
@@ -450,8 +459,14 @@ export function MyPickupsScreen({ navigation }) {
   return (
     <View className="flex-1 bg-brand-surface pt-12">
       <View className="px-4 mb-3">
-        <Text className="text-xl font-bold text-slate-900">Mis solicitudes</Text>
-        <Text className="text-xs text-slate-500">Historial y estado de tus recolecciones</Text>
+        <Text className="text-xl font-bold text-slate-900">
+          {isAdmin ? 'Todas las solicitudes' : 'Mis solicitudes'}
+        </Text>
+        <Text className="text-xs text-slate-500">
+          {isAdmin
+            ? 'Solicitudes de todos los usuarios del sistema'
+            : 'Historial y estado de tus recolecciones'}
+        </Text>
 
         <ScrollView horizontal showsHorizontalScrollIndicator={false} className="mt-3">
           <View className="flex-row gap-2">
@@ -496,6 +511,9 @@ export function MyPickupsScreen({ navigation }) {
             <Text className="text-xs text-slate-600 mt-1">
               {item.wasteLabel} · {item.zone}
             </Text>
+            {isAdmin && item.userId ? (
+              <Text className="text-xs text-slate-500 mt-0.5">Usuario #{item.userId}</Text>
+            ) : null}
             <Text className="text-xs text-slate-400 mt-1">{item.address}</Text>
           </TouchableOpacity>
         ))}

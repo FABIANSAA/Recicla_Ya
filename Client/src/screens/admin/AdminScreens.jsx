@@ -1,23 +1,27 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { View, Text, TouchableOpacity, ScrollView, Alert } from 'react-native';
-import { centersApi, metricsApi } from '../../api/reciclayaApi';
+import { centersApi, metricsApi, pickupsApi } from '../../api/reciclayaApi';
 import { SectionCard } from '../../components/CommonComponents';
+import { AsignarGestorPanel } from '../../components/AsignarGestorPanel';
 import { useAuth } from '../../context/AuthContext';
 
 export function AdminDashboardScreen() {
   const { logout } = useAuth();
   const [summary, setSummary] = useState(null);
   const [centers, setCenters] = useState([]);
+  const [pickups, setPickups] = useState([]);
   const [selectedZone, setSelectedZone] = useState('all');
 
   const loadAdminData = useCallback(async () => {
     try {
-      const [mRes, cRes] = await Promise.all([
+      const [mRes, cRes, pRes] = await Promise.all([
         metricsApi.summary(),
         centersApi.list(selectedZone, { includeInactive: true }),
+        pickupsApi.list({ status: 'all' }),
       ]);
       setSummary(mRes);
       setCenters(cRes.items || []);
+      setPickups(pRes.items || []);
     } catch (_) {}
   }, [selectedZone]);
 
@@ -34,8 +38,16 @@ export function AdminDashboardScreen() {
     }
   }
 
+  const filteredPickups =
+    selectedZone === 'all'
+      ? pickups
+      : pickups.filter((item) => !item.zone || item.zone === selectedZone);
+
   return (
-    <ScrollView className="flex-1 bg-brand-surface px-4 pt-12" contentContainerStyle={{ paddingBottom: 36 }}>
+    <ScrollView
+      className="flex-1 bg-brand-surface px-4 pt-12"
+      contentContainerStyle={{ paddingBottom: 36 }}
+    >
       <View className="flex-row items-center justify-between mb-4">
         <View>
           <Text className="text-xs font-semibold text-brand-primary">Rol Administrador</Text>
@@ -93,7 +105,34 @@ export function AdminDashboardScreen() {
         </View>
       </SectionCard>
 
-      <Text className="text-sm font-bold text-slate-900 mb-2">Puntos de reciclaje</Text>
+      <Text className="text-sm font-bold text-slate-900 mb-2">
+        Solicitudes de recolección ({filteredPickups.length})
+      </Text>
+      {filteredPickups.length === 0 ? (
+        <SectionCard className="mb-4">
+          <Text className="text-xs text-slate-500">
+            No hay solicitudes para mostrar en este filtro.
+          </Text>
+        </SectionCard>
+      ) : (
+        filteredPickups.map((item) => (
+          <SectionCard key={item.id} className="mb-3">
+            <Text className="text-sm font-bold text-slate-900">
+              {item.code || `Solicitud #${item.id}`} — {item.wasteLabel || item.wasteType}
+            </Text>
+            <Text className="text-xs text-slate-600 mt-1">
+              Zona: {item.zone || 'Sin zona'} · Estado: {item.status}
+            </Text>
+            {item.address ? (
+              <Text className="text-xs text-slate-500 mt-0.5">{item.address}</Text>
+            ) : null}
+
+            <AsignarGestorPanel solicitud={item} onActualizado={loadAdminData} />
+          </SectionCard>
+        ))
+      )}
+
+      <Text className="text-sm font-bold text-slate-900 mt-2 mb-2">Puntos de reciclaje</Text>
       {centers.map((c) => (
         <SectionCard key={c.id} className="mb-3">
           <View className="flex-row items-center justify-between">
