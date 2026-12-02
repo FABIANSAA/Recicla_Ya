@@ -1,7 +1,28 @@
 import React, { createContext, useContext, useState } from 'react';
 import { autenticacionApi } from '../api/reciclayaApi';
+import {
+  establecerSesion,
+  limpiarSesion,
+  getSesionActual,
+} from './sessionStore';
+
+export { getSesionActual };
 
 const AuthContext = createContext(null);
+
+function guardarSesion(usuario, tokenActual = null) {
+  const u = usuario?.usuario || usuario?.user || usuario || null;
+  if (!u || !u.id) {
+    limpiarSesion();
+    return null;
+  }
+  establecerSesion({
+    token: tokenActual || u.token || null,
+    usuarioId: u.id,
+    rol: u.rol || null,
+  });
+  return u;
+}
 
 export function AuthProvider({ children }) {
   const [user, setUser] = useState(null);
@@ -13,33 +34,51 @@ export function AuthProvider({ children }) {
       contrasena: contrasena || password,
       rolRapido: rolRapido || quickRole,
     });
-    setToken(res.token);
-    setUser(res.usuario);
-    return res.usuario;
+    const usuario = guardarSesion(res.usuario || res.user || res, res.token || null);
+    setToken(res.token || null);
+    setUser(usuario);
+    return usuario;
   }
 
-  async function register({ nombre, name, correo, email, contrasena, password, zona, zone }) {
-  const res = await autenticacionApi.registrar({
-    nombre: nombre || name,
-    correo: correo || email,
-    contrasena: contrasena || password,
-    zona: zona || zone || 'Zona Centro',
-  });
-  const usuario = res.usuario || res.user || res;
-  setUser(usuario);
-  return usuario;
-}
+  async function register({
+    nombre,
+    name,
+    correo,
+    email,
+    contrasena,
+    password,
+    zona,
+    zone,
+  }) {
+    const res = await autenticacionApi.registrar({
+      nombre: nombre || name,
+      correo: correo || email,
+      contrasena: contrasena || password,
+      zona: zona || zone || 'Zona Centro',
+    });
+    const usuario = guardarSesion(res.usuario || res.user || res, res.token || null);
+    if (res.token) {
+      setToken(res.token);
+    }
+    setUser(usuario);
+    return usuario;
+  }
 
   function logout() {
+    limpiarSesion();
     setUser(null);
     setToken(null);
   }
 
   function updateZone(nuevaZona) {
-    setUser((prev) => (prev ? { ...prev, zona: nuevaZona, zone: nuevaZona } : null));
+    setUser((prev) => {
+      if (!prev) return null;
+      const actualizado = { ...prev, zona: nuevaZona, zone: nuevaZona };
+      guardarSesion(actualizado, token);
+      return actualizado;
+    });
   }
 
-  // Cambia la zona en pantalla y la guarda en el servidor
   async function updateUserProfile({ zona, zone }) {
     const nuevaZona = zona || zone;
     if (!nuevaZona) return;
