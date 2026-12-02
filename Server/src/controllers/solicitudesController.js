@@ -2,6 +2,55 @@ const pool = require('../db'); // Ajusta a tu conexión pg
 const { validarTransicion } = require('../utils/reglasOperacion');
 const { registrarEventoYNotificar } = require('../services/auditoriaService');
 
+const ETIQUETAS_RESIDUO = {
+  reciclable: 'Reciclable',
+  organico: 'Orgánico',
+  no_aprovechable: 'No aprovechable',
+};
+
+function normalizarEstado(estado) {
+  const mapa = {
+    pending: 'pendiente',
+    pendiente: 'pendiente',
+    assigned: 'asignada',
+    asignada: 'asignada',
+    in_progress: 'en_proceso',
+    en_proceso: 'en_proceso',
+    completed: 'atendida',
+    atendida: 'atendida',
+    cancelled: 'cancelada',
+    cancelada: 'cancelada',
+  };
+  const clave = String(estado || '').trim().toLowerCase();
+  return mapa[clave] || clave;
+}
+
+function formatearSolicitud(row) {
+  if (!row) return null;
+  const gestorId = row.gestor_id ?? row.gestorId ?? null;
+  const ciudadanoId = row.ciudadano_id ?? row.ciudadanoId ?? null;
+  const rutaId = row.ruta_id ?? row.rutaId ?? null;
+  const tipoResiduo = row.tipo_residuo ?? row.tipoResiduo ?? null;
+
+  return {
+    ...row,
+    id: row.id,
+    codigo: row.codigo || `RCY-${row.id}`,
+    ciudadanoId,
+    nombreCiudadano: row.ciudadano_nombre ?? row.nombreCiudadano ?? null,
+    gestorId,
+    gestor_id: gestorId,
+    nombreGestor: row.gestor_nombre ?? row.nombreGestor ?? null,
+    rutaId,
+    tipoResiduo,
+    etiquetaResiduo:
+      row.etiquetaResiduo || ETIQUETAS_RESIDUO[String(tipoResiduo || '').toLowerCase()] || tipoResiduo,
+    cantidadEstimada: row.cantidad_estimada ?? row.cantidadEstimada ?? '',
+    creadoEn: row.creada_en ?? row.creadoEn ?? null,
+    actualizadaEn: row.actualizada_en ?? row.actualizadaEn ?? null,
+  };
+}
+
 async function resolverUsuario(req) {
   if (req.usuario && req.usuario.id) {
     return req.usuario;
@@ -87,9 +136,8 @@ async function crearSolicitud(req, res) {
         observaciones || '',
       ]
     );
-    const solicitud = rows[0];
+    const solicitud = formatearSolicitud(rows[0]);
 
-    // Buscar administradores activos para notificar nueva solicitud
     const admins = await client.query(
       `SELECT id FROM usuarios WHERE rol = 'administrador' AND activo = TRUE`
     );
@@ -158,7 +206,6 @@ async function eliminarSolicitud(req, res) {
       return res.status(404).json({ error: 'Solicitud no encontrada.' });
     }
 
-    // Ciudadano solo puede eliminar sus propias solicitudes si aún están pendientes
     if (actor.rol === 'ciudadano') {
       if (String(sol.ciudadano_id) !== String(actor.id)) {
         await client.query('ROLLBACK');
@@ -180,6 +227,8 @@ async function eliminarSolicitud(req, res) {
        RETURNING *`,
       [motivo || 'Eliminada por el usuario', id]
     );
+
+    const solicitudActualizada = formatearSolicitud(updated.rows[0]);
 
     const destinatarios = [
       {
@@ -213,7 +262,7 @@ async function eliminarSolicitud(req, res) {
     await client.query('COMMIT');
     return res.json({
       mensaje: 'Solicitud eliminada y conservada en historial.',
-      solicitud: updated.rows[0],
+      solicitud: solicitudActualizada,
     });
   } catch (err) {
     try {
@@ -234,6 +283,8 @@ async function eliminarSolicitud(req, res) {
 async function asignarGestor(req, res) {
   const { id } = req.params;
   const gestorIdInput = req.body?.gestor_id || req.body?.gestorId;
+  const estadoSolicitado = normalizarEstado(req.body?.estado || 'en_proceso');
+  const estadoDestino = estadoSolicitado === 'pendiente' ? 'en_proceso' : estadoSolicitado;
 
   const client = await pool.connect();
   try {
@@ -249,7 +300,6 @@ async function asignarGestor(req, res) {
 
     await client.query('BEGIN');
 
-    // Validar que el gestor exista, tenga rol 'gestor' y esté ACTIVO
     const gestorRes = await client.query(
       `SELECT id, nombre, rol, activo FROM usuarios WHERE id::text = $1`,
       [String(gestorIdInput)]
@@ -269,18 +319,30 @@ async function asignarGestor(req, res) {
       return res.status(404).json({ error: 'Solicitud no encontrada.' });
     }
 
-    if (!validarTransicion(sol.estado, 'asignada') && sol.estado !== 'asignada') {
+    const transicionValida =
+      sol.estado === estadoDestino ||
+      validarTransicion(sol.estado, estadoDestino) ||
+      validarTransicion(sol.estado, 'asignada');
+
+    if (!transicionValida) {
       await client.query('ROLLBACK');
-      return res.status(400).json({ error: `No se puede asignar desde el estado "${sol.estado}".` });
+      return res.status(400).json({
+        error: `No se puede asignar desde el estado "${sol.estado}" a "${estadoDestino}".`,
+      });
     }
 
     const updated = await client.query(
       `UPDATE solicitudes
-       SET gestor_id = $1, estado = 'asignada', actualizada_en = NOW()
-       WHERE id = $2
+       SET gestor_id = $1, estado = $2, actualizada_en = NOW()
+       WHERE id = $3
        RETURNING *`,
-      [gestor.id, id]
+      [gestor.id, estadoDestino, id]
     );
+
+    const solicitudActualizada = formatearSolicitud({
+      ...updated.rows[0],
+      gestor_nombre: gestor.nombre,
+    });
 
     await registrarEventoYNotificar(client, {
       entidad: 'solicitud',
@@ -289,7 +351,7 @@ async function asignarGestor(req, res) {
       actorId: adminId,
       accion: 'ASIGNACION',
       estadoAnterior: sol.estado,
-      estadoNuevo: 'asignada',
+      estadoNuevo: estadoDestino,
       detalle: `Solicitud #${sol.id} asignada al gestor ${gestor.nombre} (#${gestor.id})`,
       destinatarios: [
         {
@@ -308,7 +370,7 @@ async function asignarGestor(req, res) {
     });
 
     await client.query('COMMIT');
-    return res.json({ solicitud: updated.rows[0] });
+    return res.json({ solicitud: solicitudActualizada, ...solicitudActualizada });
   } catch (err) {
     try {
       await client.query('ROLLBACK');
@@ -327,7 +389,7 @@ async function asignarGestor(req, res) {
 // 4. ACTUALIZAR ESTADO SEGÚN FLUJO CONFIGURADO (Gestor / Admin)
 async function actualizarEstadoSolicitud(req, res) {
   const { id } = req.params;
-  const nuevoEstado = req.body?.nuevo_estado || req.body?.estado;
+  const nuevoEstado = normalizarEstado(req.body?.nuevo_estado || req.body?.estado);
   const nota = req.body?.nota || '';
 
   const client = await pool.connect();
@@ -355,14 +417,14 @@ async function actualizarEstadoSolicitud(req, res) {
       return res.status(403).json({ error: 'Esta solicitud no está asignada a tu usuario.' });
     }
 
-    if (!validarTransicion(sol.estado, nuevoEstado)) {
+    if (sol.estado !== nuevoEstado && !validarTransicion(sol.estado, nuevoEstado)) {
       await client.query('ROLLBACK');
       return res.status(400).json({
         error: `Transición inválida de "${sol.estado}" a "${nuevoEstado}".`,
       });
     }
 
-    const esCierre = nuevoEstado === 'cerrada';
+    const esCierre = nuevoEstado === 'cerrada' || nuevoEstado === 'atendida';
     const updated = await client.query(
       `UPDATE solicitudes
        SET estado = $1,
@@ -373,6 +435,7 @@ async function actualizarEstadoSolicitud(req, res) {
       [nuevoEstado, esCierre, id]
     );
 
+    const solicitudActualizada = formatearSolicitud(updated.rows[0]);
     const tipoNotif = esCierre ? 'cierre' : 'estado';
     const accion = esCierre ? 'CIERRE' : 'CAMBIO_ESTADO';
 
@@ -398,7 +461,7 @@ async function actualizarEstadoSolicitud(req, res) {
     });
 
     await client.query('COMMIT');
-    return res.json({ solicitud: updated.rows[0] });
+    return res.json({ solicitud: solicitudActualizada, ...solicitudActualizada });
   } catch (err) {
     try {
       await client.query('ROLLBACK');
@@ -414,7 +477,7 @@ async function actualizarEstadoSolicitud(req, res) {
   }
 }
 
-// 5. CONSULTAR SOLICITUDES, HISTORIAL Y NOTIFICACIONES PENDIENTES
+// 5. CONSULTAR SOLICITUDES, DETALLE, HISTORIAL Y NOTIFICACIONES PENDIENTES
 async function listarSolicitudes(req, res) {
   try {
     const actor = await resolverUsuario(req);
@@ -422,7 +485,7 @@ async function listarSolicitudes(req, res) {
       return res.status(401).json({ error: 'Usuario no autenticado.' });
     }
 
-    const { incluirEliminadas } = req.query;
+    const { incluirEliminadas, estado } = req.query;
     const condiciones = [];
     const params = [];
 
@@ -432,6 +495,12 @@ async function listarSolicitudes(req, res) {
     } else if (actor.rol === 'gestor') {
       params.push(actor.id);
       condiciones.push(`s.gestor_id = $${params.length}`);
+    }
+
+    const estadoNormalizado = normalizarEstado(estado);
+    if (estado && estadoNormalizado !== 'todas' && estadoNormalizado !== 'all') {
+      params.push(estadoNormalizado);
+      condiciones.push(`s.estado = $${params.length}`);
     }
 
     if (incluirEliminadas !== 'true') {
@@ -450,10 +519,42 @@ async function listarSolicitudes(req, res) {
        ORDER BY s.creada_en DESC`,
       params
     );
-    return res.json({ items: rows });
+    const items = rows.map(formatearSolicitud);
+    return res.json({ items, total: items.length });
   } catch (err) {
     console.error('[GET /api/solicitudes] Error:', err);
     return res.status(500).json({ error: 'Error al listar solicitudes.', detalle: err.message });
+  }
+}
+
+async function obtenerSolicitudPorId(req, res) {
+  try {
+    const actor = await resolverUsuario(req);
+    if (!actor) {
+      return res.status(401).json({ error: 'Usuario no autenticado.' });
+    }
+
+    const { id } = req.params;
+    const { rows } = await pool.query(
+      `SELECT s.*,
+              c.nombre AS ciudadano_nombre,
+              g.nombre AS gestor_nombre
+       FROM solicitudes s
+       JOIN usuarios c ON c.id = s.ciudadano_id
+       LEFT JOIN usuarios g ON g.id = s.gestor_id
+       WHERE s.id::text = $1 AND s.eliminada = FALSE`,
+      [String(id)]
+    );
+
+    if (!rows[0]) {
+      return res.status(404).json({ error: 'Solicitud no encontrada.' });
+    }
+
+    const sol = formatearSolicitud(rows[0]);
+    return res.json({ solicitud: sol, ...sol });
+  } catch (err) {
+    console.error('[GET /api/solicitudes/:id] Error:', err);
+    return res.status(500).json({ error: 'Error al consultar solicitud.', detalle: err.message });
   }
 }
 
@@ -549,6 +650,7 @@ module.exports = {
   asignarGestor,
   actualizarEstadoSolicitud,
   listarSolicitudes,
+  obtenerSolicitudPorId,
   obtenerHistorial,
   listarNotificacionesPendientes,
   marcarNotificacionLeida,

@@ -16,6 +16,8 @@ import { SectionCard, StatusBadge, StepIndicator } from '../../components/Common
 import { AsignarGestorPanel } from '../../components/AsignarGestorPanel';
 import { MapboxCanvas } from '../../components/MapboxCanvas';
 
+// --- Catálogos y constantes ---
+
 const WASTE_OPTIONS = [
   {
     id: 'recyclable',
@@ -55,11 +57,33 @@ const QUANTITY_OPTIONS = [
   { id: 'high', label: 'Bastante', desc: '4 bolsas o más (>= 20 kg o más)' },
 ];
 
+// Usa estados compatibles con el backend (pendiente, en_proceso, atendida, cancelada)
 const STATUS_ACTIONS = [
-  { key: 'assigned', label: 'Asignada' },
   { key: 'in_progress', label: 'En proceso' },
   { key: 'completed', label: 'Culminar (Atendida)' },
 ];
+
+function getRoleInfo(user) {
+  const sesion = typeof getSesionActual === 'function' ? getSesionActual() : {};
+  const rolActual = String(user?.rol || user?.role || sesion?.rol || '').toLowerCase();
+  const isAdmin = rolActual === 'administrador' || rolActual === 'admin';
+  const isGestor = rolActual === 'gestor';
+  const canManage = isAdmin || isGestor;
+  return { rolActual, isAdmin, isGestor, canManage };
+}
+
+function getAssignedGestorId(item) {
+  return (
+    item?.gestorId ??
+    item?.gestor_id ??
+    item?.managerId ??
+    item?.usuarioGestorId ??
+    item?.asignadoA ??
+    null
+  );
+}
+
+// --- Pantallas ---
 
 export function RecyclingPointsScreen({ navigation }) {
   const [points, setPoints] = useState([]);
@@ -209,9 +233,14 @@ export function CreatePickupWizard({ navigation }) {
   }
 
   return (
-    <ScrollView className="flex-1 bg-brand-surface px-4 pt-12" contentContainerStyle={{ paddingBottom: 40 }}>
+    <ScrollView
+      className="flex-1 bg-brand-surface px-4 pt-12"
+      contentContainerStyle={{ paddingBottom: 40 }}
+    >
       <View className="flex-row items-center justify-between mb-2">
-        <TouchableOpacity onPress={() => (step > 1 && step < 4 ? setStep(step - 1) : navigation.goBack())}>
+        <TouchableOpacity
+          onPress={() => (step > 1 && step < 4 ? setStep(step - 1) : navigation.goBack())}
+        >
           <Text className="text-sm font-semibold text-brand-primary">&lt; Volver</Text>
         </TouchableOpacity>
         {step < 4 && (
@@ -421,9 +450,7 @@ export function CreatePickupWizard({ navigation }) {
 
 export function MyPickupsScreen({ navigation }) {
   const { user } = useAuth();
-  const sesion = typeof getSesionActual === 'function' ? getSesionActual() : {};
-  const rolActual = String(user?.rol || user?.role || sesion?.rol || '').toLowerCase();
-  const isAdmin = rolActual === 'administrador' || rolActual === 'admin';
+  const { isAdmin, isGestor } = getRoleInfo(user);
 
   const [filter, setFilter] = useState('all');
   const [items, setItems] = useState([]);
@@ -433,16 +460,26 @@ export function MyPickupsScreen({ navigation }) {
     setRefreshing(true);
     try {
       const params = { status: filter };
-      if (!isAdmin && user?.id) {
+      if (!isAdmin && !isGestor && user?.id) {
         params.userId = user.id;
       }
       const res = await pickupsApi.list(params);
-      setItems(res.items || []);
+      let lista = res.items || [];
+
+      if (isGestor) {
+        const gestorIdActual = String(user?.id ?? '');
+        lista = gestorIdActual
+          ? lista.filter((item) => String(getAssignedGestorId(item) ?? '') === gestorIdActual)
+          : [];
+      }
+
+      setItems(lista);
     } catch (_) {
+      setItems([]);
     } finally {
       setRefreshing(false);
     }
-  }, [filter, isAdmin, user?.id]);
+  }, [filter, isAdmin, isGestor, user?.id]);
 
   useEffect(() => {
     loadPickups();
@@ -467,11 +504,13 @@ export function MyPickupsScreen({ navigation }) {
     <View className="flex-1 bg-brand-surface pt-12">
       <View className="px-4 mb-3">
         <Text className="text-xl font-bold text-slate-900">
-          {isAdmin ? 'Todas las solicitudes' : 'Mis solicitudes'}
+          {isAdmin ? 'Todas las solicitudes' : isGestor ? 'Solicitudes asignadas' : 'Mis solicitudes'}
         </Text>
         <Text className="text-xs text-slate-500">
           {isAdmin
             ? 'Solicitudes de todos los usuarios del sistema'
+            : isGestor
+            ? 'Solo las solicitudes asignadas a tu gestión'
             : 'Historial y estado de tus recolecciones'}
         </Text>
 
@@ -505,25 +544,35 @@ export function MyPickupsScreen({ navigation }) {
         className="flex-1 px-4"
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={loadPickups} />}
       >
-        {items.map((item) => (
-          <TouchableOpacity
-            key={item.id}
-            onPress={() => navigation.navigate('PickupDetail', { pickupId: item.id })}
-            className="bg-white rounded-2xl p-4 mb-3 border border-slate-100"
-          >
-            <View className="flex-row items-center justify-between">
-              <Text className="text-sm font-bold text-slate-900">{item.code}</Text>
-              <StatusBadge status={item.status} />
-            </View>
-            <Text className="text-xs text-slate-600 mt-1">
-              {item.wasteLabel} · {item.zone}
+        {items.length === 0 ? (
+          <SectionCard>
+            <Text className="text-xs text-slate-500">
+              {isGestor
+                ? 'No tienes solicitudes asignadas en este filtro.'
+                : 'No hay solicitudes para mostrar.'}
             </Text>
-            {isAdmin && item.userId ? (
-              <Text className="text-xs text-slate-500 mt-0.5">Usuario #{item.userId}</Text>
-            ) : null}
-            <Text className="text-xs text-slate-400 mt-1">{item.address}</Text>
-          </TouchableOpacity>
-        ))}
+          </SectionCard>
+        ) : (
+          items.map((item) => (
+            <TouchableOpacity
+              key={item.id}
+              onPress={() => navigation.navigate('PickupDetail', { pickupId: item.id })}
+              className="bg-white rounded-2xl p-4 mb-3 border border-slate-100"
+            >
+              <View className="flex-row items-center justify-between">
+                <Text className="text-sm font-bold text-slate-900">{item.code}</Text>
+                <StatusBadge status={item.status} />
+              </View>
+              <Text className="text-xs text-slate-600 mt-1">
+                {item.wasteLabel} · {item.zone}
+              </Text>
+              {(isAdmin || isGestor) && item.userId ? (
+                <Text className="text-xs text-slate-500 mt-0.5">Usuario #{item.userId}</Text>
+              ) : null}
+              <Text className="text-xs text-slate-400 mt-1">{item.address}</Text>
+            </TouchableOpacity>
+          ))
+        )}
       </ScrollView>
 
       <View className="p-4 bg-white border-t border-slate-100">
@@ -541,9 +590,7 @@ export function MyPickupsScreen({ navigation }) {
 export function PickupDetailScreen({ route, navigation }) {
   const { pickupId } = route.params;
   const { user } = useAuth();
-  const sesion = typeof getSesionActual === 'function' ? getSesionActual() : {};
-  const rolActual = String(user?.rol || user?.role || sesion?.rol || '').toLowerCase();
-  const canManage = rolActual === 'administrador' || rolActual === 'admin' || rolActual === 'gestor';
+  const { canManage } = getRoleInfo(user);
 
   const [pickup, setPickup] = useState(null);
   const [updatingStatus, setUpdatingStatus] = useState(false);
@@ -635,9 +682,7 @@ export function PickupDetailScreen({ route, navigation }) {
                   disabled={updatingStatus || active}
                   onPress={() => handleChangeStatus(act.key)}
                   className={`px-3 py-2 rounded-xl border ${
-                    active
-                      ? 'bg-brand-mint border-brand-primary'
-                      : 'bg-white border-slate-300'
+                    active ? 'bg-brand-mint border-brand-primary' : 'bg-white border-slate-300'
                   }`}
                 >
                   <Text
@@ -687,7 +732,8 @@ export function CitizenHomeScreen({ navigation }) {
   const [summary, setSummary] = useState(null);
 
   useEffect(() => {
-    metricasApi.resumen()
+    metricasApi
+      .resumen()
       .then((data) => setSummary(data ?? {}))
       .catch(() => setSummary({}));
   }, []);
@@ -697,13 +743,14 @@ export function CitizenHomeScreen({ navigation }) {
   const currentZone = user?.zona || user?.zone || 'Pueblo Nuevo';
 
   return (
-    <ScrollView className="flex-1 bg-brand-surface px-4 pt-12" contentContainerStyle={{ paddingBottom: 32 }}>
+    <ScrollView
+      className="flex-1 bg-brand-surface px-4 pt-12"
+      contentContainerStyle={{ paddingBottom: 32 }}
+    >
       <View className="flex-row items-center justify-between mb-4">
         <View>
           <Text className="text-xs text-slate-500">Buenaventura · Pacífico</Text>
-          <Text className="text-xl font-bold text-slate-900">
-            Hola, {displayName}
-          </Text>
+          <Text className="text-xl font-bold text-slate-900">Hola, {displayName}</Text>
         </View>
         <TouchableOpacity
           onPress={logout}

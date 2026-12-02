@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { View, Text, TouchableOpacity, ScrollView, Alert } from 'react-native';
+import { View, Text, TouchableOpacity, ScrollView, Alert, RefreshControl } from 'react-native';
 import { metricsApi, pickupsApi, routesApi } from '../../api/reciclayaApi';
 import { useCollectorTracker } from '../../hooks/useCollectorTracker';
 import { SectionCard, StatusBadge } from '../../components/CommonComponents';
@@ -13,20 +13,29 @@ export function ManagerConsoleScreen() {
   const [selectedRouteId, setSelectedRouteId] = useState(null);
   const [activePickupId, setActivePickupId] = useState(null);
   const [trackingEnabled, setTrackingEnabled] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
 
   const loadData = useCallback(async () => {
+    setRefreshing(true);
     try {
       const [pRes, rRes, mRes] = await Promise.all([
         pickupsApi.list({ status: 'all' }),
         routesApi.list(),
         metricsApi.summary(),
       ]);
-      setPickups(pRes.items || []);
-      const listaRutas = rRes.items || [];
+
+      const listaSolicitudes = pRes?.items || [];
+      const listaRutas = rRes?.items || [];
+
+      setPickups(listaSolicitudes);
       setRoutes(listaRutas);
       setSelectedRouteId((prev) => prev || listaRutas[0]?.id || null);
-      setSummary(mRes);
-    } catch (_) {}
+      setSummary(mRes || null);
+    } catch (err) {
+      Alert.alert('Aviso', err?.message || 'No se pudieron cargar los datos de operación.');
+    } finally {
+      setRefreshing(false);
+    }
   }, []);
 
   useEffect(() => {
@@ -41,7 +50,7 @@ export function ManagerConsoleScreen() {
 
   async function handleStatusChange(pickup, nextStatus, confirmationMsg) {
     try {
-      await pickupsApi.updateStatus(pickup.id, nextStatus, confirmationMsg);
+      await pickupsApi.updateStatus(pickup.id, nextStatus);
       if (nextStatus === 'in_progress') {
         setActivePickupId(pickup.id);
         setTrackingEnabled(true);
@@ -49,12 +58,16 @@ export function ManagerConsoleScreen() {
       await loadData();
       Alert.alert('Actualizado', confirmationMsg);
     } catch (err) {
-      Alert.alert('Aviso', err.message);
+      Alert.alert('Aviso', err?.message || 'No se pudo actualizar el estado.');
     }
   }
 
   return (
-    <ScrollView className="flex-1 bg-brand-surface px-4 pt-12" contentContainerStyle={{ paddingBottom: 36 }}>
+    <ScrollView
+      className="flex-1 bg-brand-surface px-4 pt-12"
+      contentContainerStyle={{ paddingBottom: 36 }}
+      refreshControl={<RefreshControl refreshing={refreshing} onRefresh={loadData} />}
+    >
       <View className="flex-row items-center justify-between mb-4">
         <View>
           <Text className="text-xs font-semibold text-brand-primary">Rol Gestor · Pacífico</Text>
@@ -119,44 +132,50 @@ export function ManagerConsoleScreen() {
       </SectionCard>
 
       <Text className="text-sm font-bold text-slate-900 mb-2">Solicitudes asignables</Text>
-      {pickups.map((p) => (
-        <SectionCard key={p.id} className="mb-3">
-          <View className="flex-row items-center justify-between">
-            <Text className="text-sm font-bold text-slate-900">
-              {p.code} · {p.wasteLabel}
-            </Text>
-            <StatusBadge status={p.status} />
-          </View>
-          <Text className="text-xs text-slate-500 mt-1">
-            {p.zone} — {p.address}
-          </Text>
-
-          <View className="flex-row gap-2 mt-3">
-            {p.status === 'pending' && (
-              <TouchableOpacity
-                onPress={() =>
-                  handleStatusChange(p, 'in_progress', 'Solicitud aceptada y puesta en proceso')
-                }
-                className="flex-1 py-2.5 rounded-xl bg-brand-primary items-center"
-              >
-                <Text className="text-xs font-bold text-white">Aceptar solicitud</Text>
-              </TouchableOpacity>
-            )}
-            {p.status === 'in_progress' && (
-              <TouchableOpacity
-                onPress={() =>
-                  handleStatusChange(p, 'completed', 'Recolección registrada exitosamente')
-                }
-                className="flex-1 py-2.5 rounded-xl bg-emerald-600 items-center"
-              >
-                <Text className="text-xs font-bold text-white">Registrar recolección</Text>
-              </TouchableOpacity>
-            )}
-          </View>
+      {pickups.length === 0 ? (
+        <SectionCard className="mb-3">
+          <Text className="text-xs text-slate-500">No hay solicitudes disponibles.</Text>
         </SectionCard>
-      ))}
+      ) : (
+        pickups.map((p) => (
+          <SectionCard key={p.id} className="mb-3">
+            <View className="flex-row items-center justify-between">
+              <Text className="text-sm font-bold text-slate-900">
+                {p.code} · {p.wasteLabel}
+              </Text>
+              <StatusBadge status={p.status} />
+            </View>
+            <Text className="text-xs text-slate-500 mt-1">
+              {p.zone} — {p.address}
+            </Text>
 
-      {summary && (
+            <View className="flex-row gap-2 mt-3">
+              {p.status === 'pending' && (
+                <TouchableOpacity
+                  onPress={() =>
+                    handleStatusChange(p, 'in_progress', 'Solicitud aceptada y puesta en proceso')
+                  }
+                  className="flex-1 py-2.5 rounded-xl bg-brand-primary items-center"
+                >
+                  <Text className="text-xs font-bold text-white">Aceptar solicitud</Text>
+                </TouchableOpacity>
+              )}
+              {p.status === 'in_progress' && (
+                <TouchableOpacity
+                  onPress={() =>
+                    handleStatusChange(p, 'completed', 'Recolección registrada exitosamente')
+                  }
+                  className="flex-1 py-2.5 rounded-xl bg-emerald-600 items-center"
+                >
+                  <Text className="text-xs font-bold text-white">Registrar recolección</Text>
+                </TouchableOpacity>
+              )}
+            </View>
+          </SectionCard>
+        ))
+      )}
+
+      {summary?.kpis && (
         <SectionCard>
           <Text className="text-sm font-bold text-slate-900 mb-1">Métricas ambientales</Text>
           <Text className="text-xs text-slate-600">
