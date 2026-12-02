@@ -14,7 +14,7 @@ export function AdminDashboardScreen() {
     try {
       const [mRes, cRes] = await Promise.all([
         metricsApi.summary(),
-        centersApi.list(selectedZone),
+        centersApi.list(selectedZone, { includeInactive: true }),
       ]);
       setSummary(mRes);
       setCenters(cRes.items || []);

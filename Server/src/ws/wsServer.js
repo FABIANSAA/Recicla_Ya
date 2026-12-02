@@ -17,7 +17,7 @@ function initWebSocketServer(httpServer) {
       },
     });
 
-    ws.on('message', (raw) => {
+    ws.on('message', async (raw) => {
       try {
         const message = JSON.parse(raw.toString());
         const { type, payload } = message || {};
@@ -36,7 +36,7 @@ function initWebSocketServer(httpServer) {
         }
 
         if (type === 'location:update') {
-          const result = ingestLocationUpdate(payload);
+          const result = await ingestLocationUpdate(payload);
           sendJson(ws, {
             type: result.ok ? 'location:ack' : 'ws:error',
             payload: result,

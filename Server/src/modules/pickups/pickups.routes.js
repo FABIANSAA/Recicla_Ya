@@ -1,49 +1,61 @@
 const express = require('express');
 const {
-  createPickup,
-  listPickups,
-  getPickupById,
-  updatePickupStatus,
+  listarSolicitudes,
+  obtenerSolicitudPorId,
+  crearSolicitud,
+  actualizarEstadoSolicitud,
+  asignarSolicitudARuta,
 } = require('./pickups.service');
 
 const router = express.Router();
 
-router.get('/', (req, res, next) => {
+// GET /api/solicitudes?estado=pendiente&ciudadanoId=<uuid>
+router.get('/', async (req, res, next) => {
   try {
-    const { status, zone, userId } = req.query;
-    const items = listPickups({ status, zone, userId });
+    const { estado, ciudadanoId } = req.query;
+    const items = await listarSolicitudes({ estado, ciudadanoId });
     res.json({ items, total: items.length });
   } catch (err) {
     next(err);
   }
 });
 
-router.post('/', (req, res, next) => {
+router.post('/', async (req, res, next) => {
   try {
-    const { item, duplicated } = createPickup(req.body);
-    res.status(duplicated ? 200 : 201).json({
-      ...item,
-      duplicated,
-    });
+    const solicitud = await crearSolicitud(req.body);
+    res.status(201).json(solicitud);
   } catch (err) {
     next(err);
   }
 });
 
-router.get('/:id', (req, res, next) => {
+router.get('/:id', async (req, res, next) => {
   try {
-    const item = getPickupById(req.params.id);
-    res.json(item);
+    const solicitud = await obtenerSolicitudPorId(req.params.id);
+    if (!solicitud) return res.status(404).json({ error: 'Solicitud no encontrada.' });
+    res.json(solicitud);
   } catch (err) {
     next(err);
   }
 });
 
-router.patch('/:id/status', (req, res, next) => {
+router.patch('/:id/estado', async (req, res, next) => {
   try {
-    const { status, note } = req.body || {};
-    const updated = updatePickupStatus(req.params.id, status, note);
-    res.json(updated);
+    const { estado, ubicacionVivo } = req.body || {};
+    const solicitud = await actualizarEstadoSolicitud(req.params.id, { estado, ubicacionVivo });
+    if (!solicitud) return res.status(404).json({ error: 'Solicitud no encontrada.' });
+    res.json(solicitud);
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.patch('/:id/asignar', async (req, res, next) => {
+  try {
+    const { rutaId, gestorId } = req.body || {};
+    const solicitud = await asignarSolicitudARuta(req.params.id, { rutaId, gestorId });
+    if (!solicitud) return res.status(404).json({ error: 'Solicitud no encontrada.' });
+    res.json(solicitud);
   } catch (err) {
     next(err);
   }

@@ -39,8 +39,24 @@ export function AuthProvider({ children }) {
     setUser((prev) => (prev ? { ...prev, zona: nuevaZona, zone: nuevaZona } : null));
   }
 
+  // Cambia la zona en pantalla y la guarda en el servidor
+  async function updateUserProfile({ zona, zone }) {
+    const nuevaZona = zona || zone;
+    if (!nuevaZona) return;
+    updateZone(nuevaZona);
+    if (user?.id) {
+      try {
+        await autenticacionApi.actualizarZona(user.id, nuevaZona);
+      } catch (_) {
+        // Si falla, el cambio queda solo en esta sesión
+      }
+    }
+  }
+
   return (
-    <AuthContext.Provider value={{ user, token, login, register, logout, updateZone }}>
+    <AuthContext.Provider
+      value={{ user, token, login, register, logout, updateZone, updateUserProfile }}
+    >
       {children}
     </AuthContext.Provider>
   );

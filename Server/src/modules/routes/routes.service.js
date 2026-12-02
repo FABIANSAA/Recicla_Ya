@@ -63,7 +63,7 @@ async function crearRuta({ nombre, zona, gestorId, codigoVehiculo, paradas = [] 
     [ruta.id, gestorId || null, inicio.latitud, inicio.longitud, zona]
   );
 
-  wsHub.broadcast('ruta.asignada', ruta);
+  wsHub.broadcastToAll({ type: 'route:assigned', payload: ruta });
   return ruta;
 }
 

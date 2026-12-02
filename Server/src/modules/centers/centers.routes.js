@@ -13,6 +13,7 @@ function formatearCentro(c) {
     residuosAceptados: c.residuos_aceptados || [],
     latitud: Number(c.latitud),
     longitud: Number(c.longitud),
+    activo: c.activo !== false,
   };
 }
 
@@ -22,11 +23,15 @@ router.get('/', async (req, res, next) => {
     const buscar = req.query.buscar || req.query.q || '';
     const tipoResiduo = req.query.tipoResiduo || req.query.wasteType || 'todos';
     const filtroResiduo = tipoResiduo === 'all' ? 'todos' : tipoResiduo;
+    const zonaQ = req.query.zona || 'todas';
+    const filtroZona = zonaQ === 'all' ? 'todas' : zonaQ;
+    const incluirInactivos = req.query.incluirInactivos === 'true';
 
     const { rows } = await pool.query(
       `SELECT *
        FROM centros_reciclaje
-       WHERE activo = TRUE
+       WHERE ($3 OR activo = TRUE)
+         AND ($4 = 'todas' OR zona = $4)
          AND (
            LOWER(nombre) LIKE LOWER($1)
            OR LOWER(zona) LIKE LOWER($1)
@@ -34,7 +39,7 @@ router.get('/', async (req, res, next) => {
          )
          AND ($2 = 'todos' OR $2 = ANY(residuos_aceptados))
        ORDER BY creado_en DESC`,
-      [`%${buscar.trim()}%`, filtroResiduo]
+      [`%${buscar.trim()}%`, filtroResiduo, incluirInactivos, filtroZona]
     );
 
     res.json({ centros: rows.map(formatearCentro) });
@@ -70,6 +75,24 @@ router.post('/', async (req, res, next) => {
     );
 
     res.status(201).json({ centro: formatearCentro(rows[0]) });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// Activar / desactivar un centro (panel administrador)
+router.patch('/:id/disponibilidad', async (req, res, next) => {
+  try {
+    const { activo } = req.body || {};
+    if (typeof activo !== 'boolean') {
+      return res.status(400).json({ error: 'El campo "activo" debe ser true o false.' });
+    }
+    const { rows } = await pool.query(
+      'UPDATE centros_reciclaje SET activo = $1 WHERE id::text = $2 RETURNING *',
+      [activo, req.params.id]
+    );
+    if (!rows.length) return res.status(404).json({ error: 'Centro no encontrado.' });
+    res.json({ centro: formatearCentro(rows[0]) });
   } catch (err) {
     next(err);
   }

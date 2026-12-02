@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import * as Location from 'expo-location';
-import { TRACKING_INTERVAL_MS, WS_URL } from '../config/env';
+import { TRACKING_INTERVAL_MS, WS_BASE_URL } from '../config/env';
 
 export function useCollectorTracker({ enabled, routeId, activePickupId, onAck }) {
   const [isTracking, setIsTracking] = useState(false);
@@ -9,7 +9,8 @@ export function useCollectorTracker({ enabled, routeId, activePickupId, onAck })
   const socketRef = useRef(null);
 
   useEffect(() => {
-    if (!enabled) {
+    // Sin ruta real no hay a quién reportar la ubicación
+    if (!enabled || !routeId) {
       setIsTracking(false);
       if (socketRef.current) {
         socketRef.current.close();
@@ -44,7 +45,7 @@ export function useCollectorTracker({ enabled, routeId, activePickupId, onAck })
 
       const sentAt = new Date().toISOString();
       const payload = {
-        routeId: routeId || 'rt_pueblo_nuevo',
+        routeId,
         pickupId: activePickupId || null,
         lat,
         lng,
@@ -59,7 +60,7 @@ export function useCollectorTracker({ enabled, routeId, activePickupId, onAck })
     };
 
     const startSocket = () => {
-      const ws = new WebSocket(WS_URL);
+      const ws = new WebSocket(WS_BASE_URL);
       socketRef.current = ws;
 
       ws.onopen = () => {

@@ -10,8 +10,8 @@ export function ManagerConsoleScreen() {
   const [pickups, setPickups] = useState([]);
   const [routes, setRoutes] = useState([]);
   const [summary, setSummary] = useState(null);
-  const [selectedRouteId, setSelectedRouteId] = useState('rt_pueblo_nuevo');
-  const [activePickupId, setActivePickupId] = useState('pkp_4821');
+  const [selectedRouteId, setSelectedRouteId] = useState(null);
+  const [activePickupId, setActivePickupId] = useState(null);
   const [trackingEnabled, setTrackingEnabled] = useState(true);
 
   const loadData = useCallback(async () => {
@@ -22,7 +22,9 @@ export function ManagerConsoleScreen() {
         metricsApi.summary(),
       ]);
       setPickups(pRes.items || []);
-      setRoutes(rRes.items || []);
+      const listaRutas = rRes.items || [];
+      setRoutes(listaRutas);
+      setSelectedRouteId((prev) => prev || listaRutas[0]?.id || null);
       setSummary(mRes);
     } catch (_) {}
   }, []);

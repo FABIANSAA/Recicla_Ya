@@ -176,7 +176,6 @@ export function CreatePickupWizard({ navigation }) {
   const [description, setDescription] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [createdPickup, setCreatedPickup] = useState(null);
-  const [clientRequestId] = useState(`req_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`);
 
   const selectedWaste = WASTE_OPTIONS.find((w) => w.id === wasteType) || WASTE_OPTIONS[0];
   const selectedQty = QUANTITY_OPTIONS.find((q) => q.id === quantityLevel) || QUANTITY_OPTIONS[0];
@@ -185,12 +184,12 @@ export function CreatePickupWizard({ navigation }) {
     setSubmitting(true);
     try {
       const created = await pickupsApi.create({
-        userId: user?.id || 'usr_citizen_1',
+        userId: user?.id,
+        zone: user?.zona || user?.zone,
         wasteType,
         quantityLevel,
         address,
         description,
-        clientRequestId,
       });
       setCreatedPickup(created);
       setStep(4);
@@ -413,6 +412,7 @@ export function CreatePickupWizard({ navigation }) {
 }
 
 export function MyPickupsScreen({ navigation }) {
+  const { user } = useAuth();
   const [filter, setFilter] = useState('all');
   const [items, setItems] = useState([]);
   const [refreshing, setRefreshing] = useState(false);
@@ -420,13 +420,13 @@ export function MyPickupsScreen({ navigation }) {
   const loadPickups = useCallback(async () => {
     setRefreshing(true);
     try {
-      const res = await pickupsApi.list({ status: filter });
+      const res = await pickupsApi.list({ status: filter, userId: user?.id });
       setItems(res.items || []);
     } catch (_) {
     } finally {
       setRefreshing(false);
     }
-  }, [filter]);
+  }, [filter, user?.id]);
 
   useEffect(() => {
     loadPickups();

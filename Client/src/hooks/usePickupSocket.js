@@ -1,33 +1,75 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { WS_BASE_URL } from '../config/env';
 
-export function usePickupSocket(onMessage) {
-  const callbackRef = useRef(onMessage);
-  callbackRef.current = onMessage;
+/**
+ * Conexión WebSocket para seguir solicitudes en vivo.
+ *
+ * usePickupSocket({ pickupId, routeId, onEvent }) -> { connected, lastLocation }
+ * (también acepta una función como único argumento, usada como onEvent)
+ */
+export function usePickupSocket(opciones = {}) {
+  const { pickupId, routeId, onEvent } =
+    typeof opciones === 'function' ? { onEvent: opciones } : opciones || {};
+
+  const [connected, setConnected] = useState(false);
+  const [lastLocation, setLastLocation] = useState(null);
+
+  const onEventRef = useRef(onEvent);
+  onEventRef.current = onEvent;
+  const wsRef = useRef(null);
+
+  function suscribir(ws) {
+    if (ws?.readyState === WebSocket.OPEN && (pickupId || routeId)) {
+      ws.send(JSON.stringify({ type: 'subscribe', payload: { pickupId, routeId } }));
+    }
+  }
 
   useEffect(() => {
     let ws;
     let reconectarTimer;
+    let activo = true;
 
     function conectar() {
       ws = new WebSocket(WS_BASE_URL);
+      wsRef.current = ws;
+
+      ws.onopen = () => {
+        if (!activo) return;
+        setConnected(true);
+        suscribir(ws);
+      };
       ws.onmessage = (event) => {
+        let msg;
         try {
-          const parsed = JSON.parse(event.data);
-          callbackRef.current?.(parsed);
+          msg = JSON.parse(event.data);
         } catch (_err) {
-          // Ignorar mensajes no JSON
+          return; // Ignorar mensajes no JSON
         }
+        if (msg?.type === 'location:update' && msg.payload) {
+          const { lat, lng } = msg.payload;
+          if (Number.isFinite(lat) && Number.isFinite(lng)) setLastLocation({ lat, lng });
+        }
+        onEventRef.current?.(msg);
       };
       ws.onclose = () => {
+        if (!activo) return;
+        setConnected(false);
         reconectarTimer = setTimeout(conectar, 3000);
       };
     }
 
     conectar();
     return () => {
+      activo = false;
       clearTimeout(reconectarTimer);
       if (ws) ws.close();
     };
   }, []);
+
+  // Si la ruta se conoce después de cargar el detalle, se re-suscribe
+  useEffect(() => {
+    suscribir(wsRef.current);
+  }, [pickupId, routeId]);
+
+  return { connected, lastLocation };
 }
