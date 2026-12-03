@@ -106,7 +106,9 @@ export function AsignarGestorPanel({ solicitud, onActualizado }) {
       await ejecutarAsignacion({
         solicitud,
         gestorId: gestorSeleccionado,
-        rutaId: solicitud.rutaId ?? solicitud.ruta_id ?? null,
+        // null: el servidor toma la ruta activa del gestor elegido
+        // (si se enviara la ruta anterior, al reasignar quedaría la ruta del gestor viejo)
+        rutaId: null,
       });
 
       const okMsg = 'La solicitud fue asignada al gestor correctamente.';

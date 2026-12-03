@@ -12,6 +12,7 @@ import { centersApi, metricasApi, pickupsApi } from '../../api/reciclayaApi';
 import { useAuth } from '../../context/AuthContext';
 import { getSesionActual } from '../../context/sessionStore';
 import { usePickupSocket } from '../../hooks/usePickupSocket';
+import { useCollectorTracker } from '../../hooks/useCollectorTracker';
 import { SectionCard, StatusBadge, StepIndicator } from '../../components/CommonComponents';
 import { AsignarGestorPanel } from '../../components/AsignarGestorPanel';
 import { MapboxCanvas } from '../../components/MapboxCanvas';
@@ -455,31 +456,41 @@ export function MyPickupsScreen({ navigation }) {
   const [filter, setFilter] = useState('all');
   const [items, setItems] = useState([]);
   const [refreshing, setRefreshing] = useState(false);
+  const [loadError, setLoadError] = useState(null);
 
   const loadPickups = useCallback(async () => {
     setRefreshing(true);
     try {
-      const params = { status: filter };
-      if (!isAdmin && !isGestor && user?.id) {
+      // Se traen todas las solicitudes del usuario y se filtra por pestaña en pantalla
+      // (así cada pestaña puede mostrar su contador sin hacer más peticiones)
+      const params = { status: 'all' };
+      if (isGestor) {
+        // El gestor solo ve las solicitudes que el administrador le asignó
+        if (!user?.id) {
+          setItems([]);
+          return;
+        }
+        params.managerId = user.id;
+      } else if (!isAdmin && user?.id) {
         params.userId = user.id;
       }
       const res = await pickupsApi.list(params);
       let lista = res.items || [];
 
       if (isGestor) {
-        const gestorIdActual = String(user?.id ?? '');
-        lista = gestorIdActual
-          ? lista.filter((item) => String(getAssignedGestorId(item) ?? '') === gestorIdActual)
-          : [];
+        const gestorIdActual = String(user.id);
+        lista = lista.filter((item) => String(getAssignedGestorId(item) ?? '') === gestorIdActual);
       }
 
       setItems(lista);
-    } catch (_) {
+      setLoadError(null);
+    } catch (err) {
       setItems([]);
+      setLoadError(err?.message || 'No se pudieron cargar las solicitudes.');
     } finally {
       setRefreshing(false);
     }
-  }, [filter, isAdmin, isGestor, user?.id]);
+  }, [isAdmin, isGestor, user?.id]);
 
   useEffect(() => {
     loadPickups();
@@ -495,10 +506,14 @@ export function MyPickupsScreen({ navigation }) {
 
   const tabs = [
     { key: 'all', label: 'Todas' },
-    { key: 'pending', label: 'Pendientes' },
+    { key: 'pending', label: isGestor ? 'Asignadas' : 'Pendientes' },
     { key: 'in_progress', label: 'En proceso' },
     { key: 'completed', label: 'Atendidas' },
   ];
+  if (isGestor || isAdmin) tabs.push({ key: 'cancelled', label: 'Canceladas' });
+
+  const countOf = (key) => (key === 'all' ? items.length : items.filter((i) => i.status === key).length);
+  const visibles = filter === 'all' ? items : items.filter((i) => i.status === filter);
 
   return (
     <View className="flex-1 bg-brand-surface pt-12">
@@ -513,6 +528,15 @@ export function MyPickupsScreen({ navigation }) {
             ? 'Solo las solicitudes asignadas a tu gestión'
             : 'Historial y estado de tus recolecciones'}
         </Text>
+
+        {isGestor && (
+          <SectionCard className="mt-3">
+            <Text className="text-xs text-slate-700">
+              Tienes {countOf('all')} solicitud(es) asignada(s): {countOf('pending')} por atender,{' '}
+              {countOf('in_progress')} en proceso y {countOf('completed')} atendida(s).
+            </Text>
+          </SectionCard>
+        )}
 
         <ScrollView horizontal showsHorizontalScrollIndicator={false} className="mt-3">
           <View className="flex-row gap-2">
@@ -531,7 +555,7 @@ export function MyPickupsScreen({ navigation }) {
                       active ? 'text-white' : 'text-slate-700'
                     }`}
                   >
-                    {t.label}
+                    {t.label} ({countOf(t.key)})
                   </Text>
                 </TouchableOpacity>
               );
@@ -544,7 +568,13 @@ export function MyPickupsScreen({ navigation }) {
         className="flex-1 px-4"
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={loadPickups} />}
       >
-        {items.length === 0 ? (
+        {loadError ? (
+          <SectionCard className="mb-3">
+            <Text className="text-xs text-red-600">{loadError}</Text>
+            <Text className="text-xs text-slate-500 mt-1">Desliza hacia abajo para reintentar.</Text>
+          </SectionCard>
+        ) : null}
+        {visibles.length === 0 && !loadError ? (
           <SectionCard>
             <Text className="text-xs text-slate-500">
               {isGestor
@@ -553,7 +583,7 @@ export function MyPickupsScreen({ navigation }) {
             </Text>
           </SectionCard>
         ) : (
-          items.map((item) => (
+          visibles.map((item) => (
             <TouchableOpacity
               key={item.id}
               onPress={() => navigation.navigate('PickupDetail', { pickupId: item.id })}
@@ -566,21 +596,85 @@ export function MyPickupsScreen({ navigation }) {
               <Text className="text-xs text-slate-600 mt-1">
                 {item.wasteLabel} · {item.zone}
               </Text>
-              {(isAdmin || isGestor) && item.userId ? (
-                <Text className="text-xs text-slate-500 mt-0.5">Usuario #{item.userId}</Text>
+              {(isAdmin || isGestor) && item.citizenName ? (
+                <Text className="text-xs text-slate-500 mt-0.5">Ciudadano: {item.citizenName}</Text>
+              ) : null}
+              {isAdmin ? (
+                <Text className="text-xs text-slate-500 mt-0.5">
+                  Gestor: {item.managerName || 'Sin asignar'}
+                </Text>
               ) : null}
               <Text className="text-xs text-slate-400 mt-1">{item.address}</Text>
+              {isGestor && item.preferredDate ? (
+                <Text className="text-xs text-slate-400 mt-0.5">
+                  Fecha preferida: {item.preferredDate}
+                  {item.timeSlot ? ` · ${item.timeSlot}` : ''}
+                </Text>
+              ) : null}
             </TouchableOpacity>
           ))
         )}
       </ScrollView>
 
-      <View className="p-4 bg-white border-t border-slate-100">
+      {!isGestor && (
+        <View className="p-4 bg-white border-t border-slate-100">
+          <TouchableOpacity
+            onPress={() => navigation.navigate('CreatePickup')}
+            className="py-3.5 rounded-xl bg-brand-primary items-center"
+          >
+            <Text className="text-white font-bold">Nueva solicitud</Text>
+          </TouchableOpacity>
+        </View>
+      )}
+    </View>
+  );
+}
+
+// Botón + campo de motivo para cancelar (el motivo es obligatorio)
+function CancelarSolicitud({ disabled, onConfirm }) {
+  const [abierto, setAbierto] = useState(false);
+  const [motivo, setMotivo] = useState('');
+
+  if (!abierto) {
+    return (
+      <TouchableOpacity
+        disabled={disabled}
+        onPress={() => setAbierto(true)}
+        className="mt-2 py-2.5 rounded-xl border border-red-300 bg-white items-center"
+      >
+        <Text className="text-xs font-bold text-red-600">Cancelar solicitud</Text>
+      </TouchableOpacity>
+    );
+  }
+
+  const motivoValido = motivo.trim().length >= 3;
+  return (
+    <View className="mt-2">
+      <TextInput
+        value={motivo}
+        onChangeText={setMotivo}
+        placeholder="Motivo de la cancelación (obligatorio)"
+        multiline
+        className="bg-white border border-slate-300 rounded-xl px-3 py-2 text-sm"
+      />
+      <View className="flex-row gap-2 mt-2">
         <TouchableOpacity
-          onPress={() => navigation.navigate('CreatePickup')}
-          className="py-3.5 rounded-xl bg-brand-primary items-center"
+          onPress={() => {
+            setAbierto(false);
+            setMotivo('');
+          }}
+          className="flex-1 py-2.5 rounded-xl border border-slate-300 bg-white items-center"
         >
-          <Text className="text-white font-bold">Nueva solicitud</Text>
+          <Text className="text-xs font-bold text-slate-700">Volver</Text>
+        </TouchableOpacity>
+        <TouchableOpacity
+          disabled={disabled || !motivoValido}
+          onPress={() => onConfirm(motivo.trim())}
+          className={`flex-1 py-2.5 rounded-xl items-center ${
+            disabled || !motivoValido ? 'bg-red-300' : 'bg-red-600'
+          }`}
+        >
+          <Text className="text-xs font-bold text-white">Confirmar cancelación</Text>
         </TouchableOpacity>
       </View>
     </View>
@@ -590,7 +684,7 @@ export function MyPickupsScreen({ navigation }) {
 export function PickupDetailScreen({ route, navigation }) {
   const { pickupId } = route.params;
   const { user } = useAuth();
-  const { canManage } = getRoleInfo(user);
+  const { isAdmin, isGestor } = getRoleInfo(user);
 
   const [pickup, setPickup] = useState(null);
   const [updatingStatus, setUpdatingStatus] = useState(false);
@@ -616,11 +710,21 @@ export function PickupDetailScreen({ route, navigation }) {
     },
   });
 
-  async function handleChangeStatus(nextStatus) {
+  // El gestor solo puede gestionar las solicitudes que le asignaron
+  const esMia = isGestor && String(pickup?.gestorId ?? '') === String(user?.id ?? '');
+
+  // Mientras la solicitud está en proceso, el gestor comparte su ubicación cada 10 s
+  const { isTracking, lastSentAt } = useCollectorTracker({
+    enabled: esMia && pickup?.status === 'in_progress',
+    routeId: pickup?.routeId,
+    activePickupId: pickup?.id,
+  });
+
+  async function handleChangeStatus(nextStatus, reason) {
     if (!pickup?.id || updatingStatus) return;
     setUpdatingStatus(true);
     try {
-      await pickupsApi.updateStatus(pickup.id, nextStatus);
+      await pickupsApi.updateStatus(pickup.id, nextStatus, { reason });
       await loadDetail();
       Alert.alert('Estado actualizado', 'La solicitud cambió de estado correctamente.');
     } catch (err) {
@@ -642,6 +746,7 @@ export function PickupDetailScreen({ route, navigation }) {
   }
 
   const liveCoords = lastLocation || pickup.collectorLocation;
+  const abierta = pickup.status === 'pending' || pickup.status === 'in_progress';
 
   return (
     <ScrollView
@@ -661,12 +766,30 @@ export function PickupDetailScreen({ route, navigation }) {
         <Text className="text-sm text-slate-700 mt-1">Cantidad: {pickup.quantityRange}</Text>
         <Text className="text-sm text-slate-700 mt-1">Zona: {pickup.zone}</Text>
         <Text className="text-sm text-slate-700 mt-1">Dirección: {pickup.address}</Text>
+        {pickup.reference ? (
+          <Text className="text-sm text-slate-700 mt-1">Referencia: {pickup.reference}</Text>
+        ) : null}
+        {pickup.preferredDate ? (
+          <Text className="text-sm text-slate-700 mt-1">
+            Fecha preferida: {pickup.preferredDate}
+            {pickup.timeSlot ? ` · ${pickup.timeSlot}` : ''}
+          </Text>
+        ) : null}
+        {(isAdmin || isGestor) && pickup.citizenName ? (
+          <Text className="text-sm text-slate-700 mt-1">Ciudadano: {pickup.citizenName}</Text>
+        ) : null}
+        <Text className="text-sm text-slate-700 mt-1">
+          Gestor asignado: {pickup.managerName || 'Sin asignar'}
+        </Text>
+        {pickup.description ? (
+          <Text className="text-sm text-slate-700 mt-1">Observaciones: {pickup.description}</Text>
+        ) : null}
         <Text className="text-xs text-slate-400 mt-1">
           WS en vivo: {connected ? 'Conectado (10s)' : 'Reconectando...'}
         </Text>
       </SectionCard>
 
-      {canManage && (
+      {isAdmin && (
         <SectionCard className="mb-4">
           <Text className="text-sm font-bold text-slate-900 mb-2">Gestión de solicitud</Text>
 
@@ -696,6 +819,72 @@ export function PickupDetailScreen({ route, navigation }) {
               );
             })}
           </View>
+          {abierta && (
+            <CancelarSolicitud
+              disabled={updatingStatus}
+              onConfirm={(motivo) => handleChangeStatus('cancelled', motivo)}
+            />
+          )}
+        </SectionCard>
+      )}
+
+      {isGestor && (
+        <SectionCard className="mb-4">
+          <Text className="text-sm font-bold text-slate-900 mb-2">Mi gestión</Text>
+
+          {!esMia ? (
+            <Text className="text-xs text-slate-500">
+              Esta solicitud no está asignada a ti, solo puedes consultarla.
+            </Text>
+          ) : (
+            <>
+              {pickup.status === 'pending' && (
+                <TouchableOpacity
+                  disabled={updatingStatus}
+                  onPress={() => handleChangeStatus('in_progress')}
+                  className="py-3 rounded-xl bg-brand-primary items-center"
+                >
+                  <Text className="text-sm font-bold text-white">
+                    {updatingStatus ? 'Actualizando...' : 'Aceptar y salir a recolectar'}
+                  </Text>
+                </TouchableOpacity>
+              )}
+
+              {pickup.status === 'in_progress' && (
+                <>
+                  <Text className="text-xs text-slate-600 mb-2">
+                    {isTracking
+                      ? `Compartiendo tu ubicación cada 10 s${
+                          lastSentAt ? ` (último envío ${new Date(lastSentAt).toLocaleTimeString()})` : ''
+                        }`
+                      : 'Conectando el seguimiento GPS...'}
+                  </Text>
+                  <TouchableOpacity
+                    disabled={updatingStatus}
+                    onPress={() => handleChangeStatus('completed')}
+                    className="py-3 rounded-xl bg-emerald-600 items-center"
+                  >
+                    <Text className="text-sm font-bold text-white">
+                      {updatingStatus ? 'Actualizando...' : 'Registrar recolección'}
+                    </Text>
+                  </TouchableOpacity>
+                </>
+              )}
+
+              {abierta && (
+                <CancelarSolicitud
+                  disabled={updatingStatus}
+                  onConfirm={(motivo) => handleChangeStatus('cancelled', motivo)}
+                />
+              )}
+
+              {!abierta && (
+                <Text className="text-xs text-slate-500">
+                  Esta solicitud ya está {pickup.status === 'completed' ? 'atendida' : 'cancelada'}.
+                </Text>
+              )}
+            </>
+          )}
         </SectionCard>
       )}
 

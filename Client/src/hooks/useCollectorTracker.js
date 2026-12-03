@@ -9,8 +9,8 @@ export function useCollectorTracker({ enabled, routeId, activePickupId, onAck })
   const socketRef = useRef(null);
 
   useEffect(() => {
-    // Sin ruta real no hay a quién reportar la ubicación
-    if (!enabled || !routeId) {
+    // Hace falta una ruta o una solicitud activa a quien reportar la ubicación
+    if (!enabled || (!routeId && !activePickupId)) {
       setIsTracking(false);
       if (socketRef.current) {
         socketRef.current.close();

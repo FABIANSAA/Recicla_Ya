@@ -9,6 +9,14 @@ const ETIQUETAS = {
 
 const ESTADOS_VALIDOS = ['pendiente', 'en_proceso', 'atendida', 'cancelada'];
 
+// Flujo permitido (flexible: se puede cerrar directo desde pendiente). atendida y cancelada son finales.
+const TRANSICIONES = {
+  pendiente: ['en_proceso', 'atendida', 'cancelada'],
+  en_proceso: ['atendida', 'cancelada', 'pendiente'],
+  atendida: [],
+  cancelada: [],
+};
+
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const CIUDADANO_DEMO = '11111111-1111-1111-1111-111111111111';
 
@@ -25,6 +33,8 @@ function mapearSolicitud(s) {
     ciudadanoId: s.ciudadano_id,
     nombreCiudadano: s.nombre_ciudadano || 'Ciudadano',
     rutaId: s.ruta_id,
+    gestorId: s.gestor_id || null,
+    nombreGestor: s.nombre_gestor || null,
     nombreRuta: s.nombre_ruta || null,
     codigoVehiculo: s.codigo_vehiculo || null,
     tipoResiduo: s.tipo_residuo,
@@ -49,13 +59,15 @@ function mapearSolicitud(s) {
 const SELECT_BASE = `
   SELECT s.*,
          c.nombre AS nombre_ciudadano,
+         g.nombre AS nombre_gestor,
          r.nombre AS nombre_ruta,
          r.codigo_vehiculo
   FROM solicitudes_recoleccion s
   LEFT JOIN usuarios c ON s.ciudadano_id = c.id
+  LEFT JOIN usuarios g ON s.gestor_id = g.id
   LEFT JOIN rutas_recoleccion r ON s.ruta_id = r.id`;
 
-async function listarSolicitudes({ estado = 'todas', ciudadanoId } = {}) {
+async function listarSolicitudes({ estado = 'todas', ciudadanoId, gestorId } = {}) {
   const params = [];
   const condiciones = [];
   if (estado && estado !== 'todas') {
@@ -65,6 +77,13 @@ async function listarSolicitudes({ estado = 'todas', ciudadanoId } = {}) {
   if (ciudadanoId && UUID_RE.test(ciudadanoId)) {
     params.push(ciudadanoId);
     condiciones.push(`s.ciudadano_id = $${params.length}`);
+  }
+  // Solicitudes asignadas a un gestor (vista "Solicitudes asignadas" del gestor)
+  if (gestorId) {
+    // Un id inválido no debe devolver todo: se devuelve vacío
+    if (!UUID_RE.test(gestorId)) return [];
+    params.push(gestorId);
+    condiciones.push(`s.gestor_id = $${params.length}`);
   }
   const where = condiciones.length ? `WHERE ${condiciones.join(' AND ')}` : '';
 
@@ -148,19 +167,49 @@ async function crearSolicitud(datos) {
   return creada;
 }
 
-async function actualizarEstadoSolicitud(id, { estado, ubicacionVivo } = {}) {
+async function actualizarEstadoSolicitud(id, { estado, ubicacionVivo, motivo, actorId } = {}) {
   if (!UUID_RE.test(String(id))) return null;
   if (estado && !ESTADOS_VALIDOS.includes(estado)) {
     throw errorHttp(400, `Estado inválido. Usa: ${ESTADOS_VALIDOS.join(', ')}.`);
   }
+
+  const actual = await pool.query(
+    'SELECT estado, gestor_id FROM solicitudes_recoleccion WHERE id = $1',
+    [id]
+  );
+  if (!actual.rows.length) return null;
+  const { estado: estadoActual, gestor_id: gestorAsignado } = actual.rows[0];
+
+  // Un gestor solo puede mover las solicitudes que le asignaron
+  if (actorId && UUID_RE.test(String(actorId))) {
+    const actor = await pool.query('SELECT rol FROM usuarios WHERE id = $1', [actorId]);
+    if (actor.rows[0]?.rol === 'gestor' && String(gestorAsignado || '') !== String(actorId)) {
+      throw errorHttp(403, 'Esta solicitud no está asignada a tu gestión.');
+    }
+  }
+
+  let observacionesExtra = null;
+  if (estado && estado !== estadoActual) {
+    if (!TRANSICIONES[estadoActual].includes(estado)) {
+      throw errorHttp(409, `No se puede pasar de "${estadoActual}" a "${estado}".`);
+    }
+    if (estado === 'cancelada') {
+      const m = String(motivo || '').trim();
+      if (m.length < 3) throw errorHttp(400, 'Para cancelar debes escribir el motivo.');
+      observacionesExtra = `Motivo de cancelación: ${m}`;
+    }
+  }
+
   const { rows } = await pool.query(
     `UPDATE solicitudes_recoleccion
      SET estado = COALESCE($1, estado),
          latitud_vivo = COALESCE($2, latitud_vivo),
          longitud_vivo = COALESCE($3, longitud_vivo),
+         observaciones = CASE WHEN $5::text IS NULL THEN observaciones
+                              ELSE COALESCE(NULLIF(observaciones, ''), '') || E'\n' || $5::text END,
          actualizado_en = NOW()
      WHERE id = $4 RETURNING id`,
-    [estado || null, ubicacionVivo?.latitud ?? null, ubicacionVivo?.longitud ?? null, id]
+    [estado || null, ubicacionVivo?.latitud ?? null, ubicacionVivo?.longitud ?? null, id, observacionesExtra]
   );
   if (!rows.length) return null;
   const actualizada = await obtenerSolicitudPorId(id);
@@ -173,17 +222,49 @@ async function actualizarEstadoSolicitud(id, { estado, ubicacionVivo } = {}) {
 
 async function asignarSolicitudARuta(id, { rutaId, gestorId } = {}) {
   if (!UUID_RE.test(String(id))) return null;
+
+  const sol = await pool.query('SELECT estado, zona FROM solicitudes_recoleccion WHERE id = $1', [id]);
+  if (!sol.rows.length) return null;
+  if (['atendida', 'cancelada'].includes(sol.rows[0].estado)) {
+    throw errorHttp(409, `No se puede asignar una solicitud ${sol.rows[0].estado}.`);
+  }
+
+  let gestorFinal = null;
+  let rutaFinal = null;
+
+  if (gestorId) {
+    if (!UUID_RE.test(String(gestorId))) throw errorHttp(400, 'Gestor inválido.');
+    const g = await pool.query("SELECT id FROM usuarios WHERE id = $1 AND rol = 'gestor'", [gestorId]);
+    if (!g.rows.length) throw errorHttp(400, 'El gestor seleccionado no existe.');
+    gestorFinal = gestorId;
+
+    // La ruta se toma de la que recibe el cliente; si no llega, la ruta activa del gestor
+    // (primero la de la zona de la solicitud, luego cualquiera)
+    if (rutaId && UUID_RE.test(String(rutaId))) {
+      rutaFinal = rutaId;
+    } else {
+      const r = await pool.query(
+        `SELECT id FROM rutas_recoleccion
+         WHERE gestor_id = $1 AND estado = 'activa'
+         ORDER BY (zona = $2) DESC, actualizado_en DESC
+         LIMIT 1`,
+        [gestorFinal, sol.rows[0].zona]
+      );
+      rutaFinal = r.rows[0]?.id || null;
+    }
+  }
+
   const { rows } = await pool.query(
     `UPDATE solicitudes_recoleccion
      SET ruta_id = $1, gestor_id = $2, actualizado_en = NOW()
      WHERE id = $3 RETURNING id`,
-    [rutaId || null, gestorId || null, id]
+    [rutaFinal, gestorFinal, id]
   );
   if (!rows.length) return null;
   const actualizada = await obtenerSolicitudPorId(id);
   wsHub.broadcastToAll({
     type: 'pickup:status_changed',
-    payload: { pickupId: actualizada.id, estado: actualizada.estado, solicitud: actualizada },
+    payload: { pickupId: actualizada.id, estado: actualizada.estado, gestorId: actualizada.gestorId, solicitud: actualizada },
   });
   return actualizada;
 }

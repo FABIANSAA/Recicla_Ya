@@ -52,8 +52,8 @@ export function WelcomeScreen({ navigation }) {
 
 export function LoginScreen({ navigation }) {
   const { login, loading } = useAuth();
-  const [email, setEmail] = useState('valentina@correo.com');
-  const [password, setPassword] = useState('123456');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
   const [showPass, setShowPass] = useState(false);
 
   async function handleLogin() {
@@ -185,7 +185,7 @@ export function RegisterScreen({ navigation }) {
       <TextInput
         value={email}
         onChangeText={setEmail}
-        placeholder="valentina@correo.com"
+        placeholder=""
         style={[uiStyles.input, { marginBottom: 14 }]}
       />
 

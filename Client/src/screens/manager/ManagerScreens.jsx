@@ -6,7 +6,7 @@ import { SectionCard, StatusBadge } from '../../components/CommonComponents';
 import { useAuth } from '../../context/AuthContext';
 
 export function ManagerConsoleScreen() {
-  const { logout } = useAuth();
+  const { logout, user } = useAuth();
   const [pickups, setPickups] = useState([]);
   const [routes, setRoutes] = useState([]);
   const [summary, setSummary] = useState(null);
@@ -19,13 +19,16 @@ export function ManagerConsoleScreen() {
     setRefreshing(true);
     try {
       const [pRes, rRes, mRes] = await Promise.all([
-        pickupsApi.list({ status: 'all' }),
+        pickupsApi.list({ status: 'all', managerId: user?.id }),
         routesApi.list(),
         metricsApi.summary(),
       ]);
 
       const listaSolicitudes = pRes?.items || [];
-      const listaRutas = rRes?.items || [];
+      // Solo las rutas de este gestor
+      const listaRutas = (rRes?.items || []).filter(
+        (r) => !user?.id || String(r.managerId) === String(user.id)
+      );
 
       setPickups(listaSolicitudes);
       setRoutes(listaRutas);
@@ -36,7 +39,7 @@ export function ManagerConsoleScreen() {
     } finally {
       setRefreshing(false);
     }
-  }, []);
+  }, [user?.id]);
 
   useEffect(() => {
     loadData();
@@ -131,10 +134,10 @@ export function ManagerConsoleScreen() {
         </View>
       </SectionCard>
 
-      <Text className="text-sm font-bold text-slate-900 mb-2">Solicitudes asignables</Text>
+      <Text className="text-sm font-bold text-slate-900 mb-2">Solicitudes asignadas a ti</Text>
       {pickups.length === 0 ? (
         <SectionCard className="mb-3">
-          <Text className="text-xs text-slate-500">No hay solicitudes disponibles.</Text>
+          <Text className="text-xs text-slate-500">No tienes solicitudes asignadas.</Text>
         </SectionCard>
       ) : (
         pickups.map((p) => (
