@@ -1,11 +1,12 @@
 const express = require('express');
 const { listarRutas, crearRuta } = require('./routes.service');
 const { actualizarUbicacionVehiculo } = require('../tracking/tracking.service');
+const { permitirRoles } = require('../../middlewares/autenticar');
 
 const router = express.Router();
 
 // Listar rutas activas y asignadas desde PostgreSQL
-router.get('/', async (_req, res, next) => {
+router.get('/', permitirRoles('gestor', 'administrador'), async (_req, res, next) => {
   try {
     const rutas = await listarRutas();
     res.json({ rutas });
@@ -15,7 +16,7 @@ router.get('/', async (_req, res, next) => {
 });
 
 // Crear y asignar una nueva ruta de recolección
-router.post('/', async (req, res, next) => {
+router.post('/', permitirRoles('administrador'), async (req, res, next) => {
   try {
     const ruta = await crearRuta(req.body);
     res.status(201).json({ ruta });
@@ -25,7 +26,7 @@ router.post('/', async (req, res, next) => {
 });
 
 // Actualizar telemetría GPS del carro recolector en vivo
-router.post('/:id/telemetria', async (req, res, next) => {
+router.post('/:id/telemetria', permitirRoles('gestor', 'administrador'), async (req, res, next) => {
   try {
     const latitud = req.body.latitud ?? req.body.lat;
     const longitud = req.body.longitud ?? req.body.lng;
@@ -38,6 +39,7 @@ router.post('/:id/telemetria', async (req, res, next) => {
       rutaId: req.params.id,
       latitud: Number(latitud),
       longitud: Number(longitud),
+      usuario: req.usuario,
     });
 
     if (!ubicacion) {

@@ -1,9 +1,11 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { View, Text, TouchableOpacity, ScrollView, Alert } from 'react-native';
+import { View, Text, TouchableOpacity, ScrollView } from 'react-native';
 import { centersApi, metricsApi, pickupsApi } from '../../api/reciclayaApi';
-import { SectionCard } from '../../components/CommonComponents';
+import { SectionCard, StatusBadge } from '../../components/CommonComponents';
 import { AsignarGestorPanel } from '../../components/AsignarGestorPanel';
 import { useAuth } from '../../context/AuthContext';
+import { usePickupSocket } from '../../hooks/usePickupSocket';
+import { mostrarAlerta } from '../../utils/alerta';
 
 export function AdminDashboardScreen() {
   const { logout } = useAuth();
@@ -11,6 +13,7 @@ export function AdminDashboardScreen() {
   const [centers, setCenters] = useState([]);
   const [pickups, setPickups] = useState([]);
   const [selectedZone, setSelectedZone] = useState('all');
+  const [loadError, setLoadError] = useState(null);
 
   const loadAdminData = useCallback(async () => {
     try {
@@ -22,19 +25,28 @@ export function AdminDashboardScreen() {
       setSummary(mRes);
       setCenters(cRes.items || []);
       setPickups(pRes.items || []);
-    } catch (_) {}
+      setLoadError(null);
+    } catch (err) {
+      setLoadError(err.message);
+    }
   }, [selectedZone]);
 
   useEffect(() => {
     loadAdminData();
   }, [loadAdminData]);
 
+  usePickupSocket({
+    onEvent: (ev) => {
+      if (ev.type === 'pickup:status_changed' || ev.type === 'pickup:created') loadAdminData();
+    },
+  });
+
   async function toggleCenter(center) {
     try {
       await centersApi.toggleAvailability(center.id, !center.available);
       await loadAdminData();
     } catch (err) {
-      Alert.alert('Error', err.message);
+      mostrarAlerta('Error', err.message);
     }
   }
 
@@ -60,6 +72,8 @@ export function AdminDashboardScreen() {
           <Text className="text-xs font-semibold text-slate-700">Cerrar sesión</Text>
         </TouchableOpacity>
       </View>
+
+      {loadError && <Text className="text-xs text-red-600 mb-4">{loadError}</Text>}
 
       {summary && (
         <View className="flex-row gap-2 mb-4">
@@ -121,13 +135,18 @@ export function AdminDashboardScreen() {
               {item.code || `Solicitud #${item.id}`} — {item.wasteLabel || item.wasteType}
             </Text>
             <Text className="text-xs text-slate-600 mt-1">
-              Zona: {item.zone || 'Sin zona'} · Estado: {item.status}
+              Zona: {item.zone || 'Sin zona'} · Gestor: {item.managerName || 'Sin asignar'}
             </Text>
+            <View className="flex-row mt-1">
+              <StatusBadge status={item.status} />
+            </View>
             {item.address ? (
               <Text className="text-xs text-slate-500 mt-0.5">{item.address}</Text>
             ) : null}
 
-            <AsignarGestorPanel solicitud={item} onActualizado={loadAdminData} />
+            {(item.status === 'pending' || item.status === 'in_progress') && (
+              <AsignarGestorPanel solicitud={item} onActualizado={loadAdminData} />
+            )}
           </SectionCard>
         ))
       )}

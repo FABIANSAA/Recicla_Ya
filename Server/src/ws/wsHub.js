@@ -5,16 +5,13 @@ const clients = new Set();
 function registerClient(ws) {
   const meta = {
     ws,
+    usuario: null, // se completa al validar el token
     routeIds: new Set(),
     pickupIds: new Set(),
     connectedAt: new Date().toISOString(),
   };
   clients.add(meta);
-
-  ws.on('close', () => {
-    clients.delete(meta);
-  });
-
+  ws.on('close', () => clients.delete(meta));
   return meta;
 }
 
@@ -24,32 +21,18 @@ function sendJson(ws, data) {
   }
 }
 
-function broadcastToAll(data) {
+function broadcast(data, filtro) {
   for (const client of clients) {
-    sendJson(client.ws, data);
+    if (client.usuario && filtro(client)) sendJson(client.ws, data);
   }
 }
 
-function broadcastToRoute(routeId, data) {
-  for (const client of clients) {
-    if (client.routeIds.has(routeId)) {
-      sendJson(client.ws, data);
-    }
-  }
+// Avisa solo a administradores y a las personas indicadas (ids de usuario)
+function broadcastToUsers(userIds, data) {
+  broadcast(data, ({ usuario }) => usuario.rol === 'administrador' || userIds.includes(usuario.id));
 }
 
-function broadcastToPickup(pickupId, data) {
-  for (const client of clients) {
-    if (client.pickupIds.has(pickupId)) {
-      sendJson(client.ws, data);
-    }
-  }
-}
+const broadcastToRoute = (routeId, data) => broadcast(data, (c) => c.routeIds.has(routeId));
+const broadcastToPickup = (pickupId, data) => broadcast(data, (c) => c.pickupIds.has(pickupId));
 
-module.exports = {
-  registerClient,
-  sendJson,
-  broadcastToAll,
-  broadcastToRoute,
-  broadcastToPickup,
-};
+module.exports = { registerClient, sendJson, broadcastToUsers, broadcastToRoute, broadcastToPickup };

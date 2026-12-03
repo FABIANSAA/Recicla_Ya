@@ -1,5 +1,6 @@
 const express = require('express');
 const { pool } = require('../../db/pool');
+const { permitirRoles } = require('../../middlewares/autenticar');
 
 const router = express.Router();
 
@@ -49,7 +50,7 @@ router.get('/', async (req, res, next) => {
 });
 
 // Crear nuevo centro de reciclaje en PostgreSQL
-router.post('/', async (req, res, next) => {
+router.post('/', permitirRoles('administrador'), async (req, res, next) => {
   try {
     const nombre = req.body.nombre || req.body.name;
     const direccion = req.body.direccion || req.body.address;
@@ -81,7 +82,7 @@ router.post('/', async (req, res, next) => {
 });
 
 // Activar / desactivar un centro (panel administrador)
-router.patch('/:id/disponibilidad', async (req, res, next) => {
+router.patch('/:id/disponibilidad', permitirRoles('administrador'), async (req, res, next) => {
   try {
     const { activo } = req.body || {};
     if (typeof activo !== 'boolean') {

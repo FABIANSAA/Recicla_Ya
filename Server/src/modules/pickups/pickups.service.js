@@ -18,12 +18,25 @@ const TRANSICIONES = {
 };
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const CIUDADANO_DEMO = '11111111-1111-1111-1111-111111111111';
 
 function errorHttp(statusCode, message) {
   const err = new Error(message);
   err.statusCode = statusCode;
   return err;
+}
+
+function puedeVerSolicitud(usuario, solicitud) {
+  return (
+    usuario.rol === 'administrador' ||
+    [solicitud.ciudadanoId, solicitud.gestorId].includes(usuario.id)
+  );
+}
+
+function notificar(type, solicitud, otrosUsuarios = []) {
+  wsHub.broadcastToUsers([solicitud.ciudadanoId, solicitud.gestorId, ...otrosUsuarios], {
+    type,
+    payload: { pickupId: solicitud.id, estado: solicitud.estado },
+  });
 }
 
 function mapearSolicitud(s) {
@@ -110,7 +123,8 @@ function validarDatosCreacion(datos) {
 async function crearSolicitud(datos) {
   validarDatosCreacion(datos);
 
-  const ciudadanoId = UUID_RE.test(String(datos.ciudadanoId || '')) ? datos.ciudadanoId : CIUDADANO_DEMO;
+  const { ciudadanoId } = datos;
+  if (!UUID_RE.test(String(ciudadanoId))) throw errorHttp(400, 'Ciudadano inválido.');
 
   // Si no llega zona, se usa la registrada para el ciudadano
   let zona = String(datos.zona || '').trim();
@@ -163,11 +177,11 @@ async function crearSolicitud(datos) {
   if (!fila) throw errorHttp(500, 'No se pudo generar un código único para la solicitud.');
 
   const creada = await obtenerSolicitudPorId(fila.id);
-  wsHub.broadcastToAll({ type: 'pickup:created', payload: { pickupId: creada.id, solicitud: creada } });
+  notificar('pickup:created', creada);
   return creada;
 }
 
-async function actualizarEstadoSolicitud(id, { estado, ubicacionVivo, motivo, actorId } = {}) {
+async function actualizarEstadoSolicitud(id, { estado, ubicacionVivo, motivo, actor }) {
   if (!UUID_RE.test(String(id))) return null;
   if (estado && !ESTADOS_VALIDOS.includes(estado)) {
     throw errorHttp(400, `Estado inválido. Usa: ${ESTADOS_VALIDOS.join(', ')}.`);
@@ -181,11 +195,8 @@ async function actualizarEstadoSolicitud(id, { estado, ubicacionVivo, motivo, ac
   const { estado: estadoActual, gestor_id: gestorAsignado } = actual.rows[0];
 
   // Un gestor solo puede mover las solicitudes que le asignaron
-  if (actorId && UUID_RE.test(String(actorId))) {
-    const actor = await pool.query('SELECT rol FROM usuarios WHERE id = $1', [actorId]);
-    if (actor.rows[0]?.rol === 'gestor' && String(gestorAsignado || '') !== String(actorId)) {
-      throw errorHttp(403, 'Esta solicitud no está asignada a tu gestión.');
-    }
+  if (actor.rol === 'gestor' && gestorAsignado !== actor.id) {
+    throw errorHttp(403, 'Esta solicitud no está asignada a tu gestión.');
   }
 
   let observacionesExtra = null;
@@ -208,22 +219,27 @@ async function actualizarEstadoSolicitud(id, { estado, ubicacionVivo, motivo, ac
          observaciones = CASE WHEN $5::text IS NULL THEN observaciones
                               ELSE COALESCE(NULLIF(observaciones, ''), '') || E'\n' || $5::text END,
          actualizado_en = NOW()
-     WHERE id = $4 RETURNING id`,
-    [estado || null, ubicacionVivo?.latitud ?? null, ubicacionVivo?.longitud ?? null, id, observacionesExtra]
+     WHERE id = $4 AND estado = $6 RETURNING id`,
+    [
+      estado || null,
+      ubicacionVivo?.latitud ?? null,
+      ubicacionVivo?.longitud ?? null,
+      id,
+      observacionesExtra,
+      estadoActual,
+    ]
   );
-  if (!rows.length) return null;
+  // Otra persona cambió el estado mientras tanto
+  if (!rows.length) throw errorHttp(409, 'La solicitud cambió. Actualiza e intenta de nuevo.');
   const actualizada = await obtenerSolicitudPorId(id);
-  wsHub.broadcastToAll({
-    type: 'pickup:status_changed',
-    payload: { pickupId: actualizada.id, estado: actualizada.estado, solicitud: actualizada },
-  });
+  notificar('pickup:status_changed', actualizada);
   return actualizada;
 }
 
 async function asignarSolicitudARuta(id, { rutaId, gestorId } = {}) {
   if (!UUID_RE.test(String(id))) return null;
 
-  const sol = await pool.query('SELECT estado, zona FROM solicitudes_recoleccion WHERE id = $1', [id]);
+  const sol = await pool.query('SELECT estado, zona, gestor_id FROM solicitudes_recoleccion WHERE id = $1', [id]);
   if (!sol.rows.length) return null;
   if (['atendida', 'cancelada'].includes(sol.rows[0].estado)) {
     throw errorHttp(409, `No se puede asignar una solicitud ${sol.rows[0].estado}.`);
@@ -234,7 +250,7 @@ async function asignarSolicitudARuta(id, { rutaId, gestorId } = {}) {
 
   if (gestorId) {
     if (!UUID_RE.test(String(gestorId))) throw errorHttp(400, 'Gestor inválido.');
-    const g = await pool.query("SELECT id FROM usuarios WHERE id = $1 AND rol = 'gestor'", [gestorId]);
+    const g = await pool.query("SELECT id FROM usuarios WHERE id = $1 AND rol = 'gestor' AND activo = TRUE", [gestorId]);
     if (!g.rows.length) throw errorHttp(400, 'El gestor seleccionado no existe.');
     gestorFinal = gestorId;
 
@@ -262,10 +278,8 @@ async function asignarSolicitudARuta(id, { rutaId, gestorId } = {}) {
   );
   if (!rows.length) return null;
   const actualizada = await obtenerSolicitudPorId(id);
-  wsHub.broadcastToAll({
-    type: 'pickup:status_changed',
-    payload: { pickupId: actualizada.id, estado: actualizada.estado, gestorId: actualizada.gestorId, solicitud: actualizada },
-  });
+  // El gestor anterior también debe enterarse de que ya no la tiene
+  notificar('pickup:status_changed', actualizada, [sol.rows[0].gestor_id]);
   return actualizada;
 }
 
@@ -275,4 +289,5 @@ module.exports = {
   crearSolicitud,
   actualizarEstadoSolicitud,
   asignarSolicitudARuta,
+  puedeVerSolicitud,
 };

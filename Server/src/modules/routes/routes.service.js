@@ -22,6 +22,11 @@ async function listarRutas() {
 }
 
 async function crearRuta({ nombre, zona, gestorId, codigoVehiculo, paradas = [] }) {
+  if (!nombre || !zona || !codigoVehiculo) {
+    const err = new Error('Nombre, zona y código del vehículo son obligatorios.');
+    err.statusCode = 400;
+    throw err;
+  }
   const paradasDefecto = paradas.length
     ? paradas
     : [
@@ -63,7 +68,7 @@ async function crearRuta({ nombre, zona, gestorId, codigoVehiculo, paradas = [] 
     [ruta.id, gestorId || null, inicio.latitud, inicio.longitud, zona]
   );
 
-  wsHub.broadcastToAll({ type: 'route:assigned', payload: ruta });
+  wsHub.broadcastToUsers([ruta.gestorId], { type: 'route:assigned', payload: ruta });
   return ruta;
 }
 

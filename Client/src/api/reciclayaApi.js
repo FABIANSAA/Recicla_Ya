@@ -1,11 +1,21 @@
 import { API_BASE_URL } from '../config/env';
+import { getSesionActual } from '../context/sessionStore';
 
 async function peticion(ruta, opciones = {}) {
-  const respuesta = await fetch(`${API_BASE_URL}${ruta}`, {
-    headers: { 'Content-Type': 'application/json', ...(opciones.headers || {}) },
-    ...opciones,
-  });
-  const datos = await respuesta.json();
+  const { token } = getSesionActual();
+  let respuesta;
+  try {
+    respuesta = await fetch(`${API_BASE_URL}${ruta}`, {
+      ...opciones,
+      headers: {
+        'Content-Type': 'application/json',
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
+    });
+  } catch (_) {
+    throw new Error('No hay conexión con el servidor.');
+  }
+  const datos = await respuesta.json().catch(() => ({}));
   if (!respuesta.ok) throw new Error(datos.error || 'Error en el servidor');
   return datos;
 }
@@ -48,10 +58,10 @@ export const solicitudesApi = {
     peticion(`/api/solicitudes?estado=${encodeURIComponent(estado)}`),
   crear: (payload) =>
     peticion('/api/solicitudes', { method: 'POST', body: JSON.stringify(payload) }),
-  actualizarEstado: (id, estado, ubicacionVivo) =>
+  actualizarEstado: (id, estado, ubicacionVivo, motivo) =>
     peticion(`/api/solicitudes/${id}/estado`, {
       method: 'PATCH',
-      body: JSON.stringify({ estado, ubicacionVivo }),
+      body: JSON.stringify({ estado, ubicacionVivo, motivo }),
     }),
   asignarRuta: (id, rutaId, gestorId) =>
     peticion(`/api/solicitudes/${id}/asignar`, {
@@ -98,6 +108,10 @@ function aPickup(s) {
     id: s.id,
     code: s.codigo,
     userId: s.ciudadanoId,
+    citizenName: s.nombreCiudadano,
+    managerId: s.gestorId,
+    gestorId: s.gestorId,
+    managerName: s.nombreGestor,
     routeId: s.rutaId,
     wasteType: s.tipoResiduo,
     wasteLabel: s.etiquetaResiduo,
@@ -106,6 +120,9 @@ function aPickup(s) {
     description: (s.observaciones || '').replace(PREFIJO_CANTIDAD, ''),
     zone: s.zona,
     address: s.direccion,
+    reference: s.referencia,
+    preferredDate: s.fechaPreferida,
+    timeSlot: s.franjaHoraria,
     status,
     lat: s.latitud,
     lng: s.longitud,
@@ -131,17 +148,24 @@ export const pickupsApi = {
     });
     return aPickup(creada);
   },
-  list: async ({ status = 'all', userId } = {}) => {
+  list: async ({ status = 'all', userId, managerId } = {}) => {
     const estado = status === 'all' ? 'todas' : ESTADO_A_SERVIDOR[status] || status;
     const qs = `estado=${encodeURIComponent(estado)}${
       userId ? `&ciudadanoId=${encodeURIComponent(userId)}` : ''
-    }`;
+    }${managerId ? `&gestorId=${encodeURIComponent(managerId)}` : ''}`;
     const res = await peticion(`/api/solicitudes?${qs}`);
     return { ...res, items: (res.items || []).map(aPickup) };
   },
   getById: async (id) => aPickup(await peticion(`/api/solicitudes/${id}`)),
-  updateStatus: async (id, status) =>
-    aPickup(await solicitudesApi.actualizarEstado(id, ESTADO_A_SERVIDOR[status] || status)),
+  updateStatus: async (id, status, { reason } = {}) =>
+    aPickup(
+      await solicitudesApi.actualizarEstado(
+        id,
+        ESTADO_A_SERVIDOR[status] || status,
+        undefined,
+        reason
+      )
+    ),
 };
 
 export const metricasApi = {

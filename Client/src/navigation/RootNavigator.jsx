@@ -20,21 +20,33 @@ import { AdminDashboardScreen } from '../screens/admin/AdminScreens';
 const Stack = createNativeStackNavigator();
 const Tab = createBottomTabNavigator();
 
-function CitizenTabs() {
+const ICONOS = { Inicio: '⌂', Panel: '⌂', Solicitudes: '☰', Puntos: '◎' };
+
+const PANEL_POR_ROL = {
+  gestor: ManagerConsoleScreen,
+  administrador: AdminDashboardScreen,
+};
+
+function MainTabs() {
+  const { user } = useAuth();
+  const Panel = PANEL_POR_ROL[user?.rol];
+
   return (
     <Tab.Navigator
       screenOptions={({ route }) => ({
         headerShown: false,
         tabBarActiveTintColor: '#1E7E48',
         tabBarInactiveTintColor: '#64748B',
-        tabBarIcon: ({ color }) => {
-          const glyph =
-            route.name === 'Inicio' ? '⌂' : route.name === 'Solicitudes' ? '☰' : '◎';
-          return <Text style={{ color, fontSize: 16, fontWeight: '700' }}>{glyph}</Text>;
-        },
+        tabBarIcon: ({ color }) => (
+          <Text style={{ color, fontSize: 16, fontWeight: '700' }}>{ICONOS[route.name]}</Text>
+        ),
       })}
     >
-      <Tab.Screen name="Inicio" component={CitizenHomeScreen} />
+      {Panel ? (
+        <Tab.Screen name="Panel" component={Panel} />
+      ) : (
+        <Tab.Screen name="Inicio" component={CitizenHomeScreen} />
+      )}
       <Tab.Screen name="Solicitudes" component={MyPickupsScreen} />
       <Tab.Screen name="Puntos" component={RecyclingPointsScreen} />
     </Tab.Navigator>
@@ -53,13 +65,9 @@ export default function RootNavigator() {
             <Stack.Screen name="Login" component={LoginScreen} />
             <Stack.Screen name="Register" component={RegisterScreen} />
           </>
-        ) : user.role === 'manager' ? (
-          <Stack.Screen name="ManagerHome" component={ManagerConsoleScreen} />
-        ) : user.role === 'admin' ? (
-          <Stack.Screen name="AdminHome" component={AdminDashboardScreen} />
         ) : (
           <>
-            <Stack.Screen name="CitizenTabs" component={CitizenTabs} />
+            <Stack.Screen name="MainTabs" component={MainTabs} />
             <Stack.Screen name="CreatePickup" component={CreatePickupWizard} />
             <Stack.Screen name="PointDetail" component={PointDetailScreen} />
             <Stack.Screen name="PickupDetail" component={PickupDetailScreen} />

@@ -5,10 +5,10 @@ import {
   TouchableOpacity,
   ScrollView,
   TextInput,
-  Alert,
+  Linking,
   RefreshControl,
 } from 'react-native';
-import { centersApi, metricasApi, pickupsApi } from '../../api/reciclayaApi';
+import { centersApi, pickupsApi } from '../../api/reciclayaApi';
 import { useAuth } from '../../context/AuthContext';
 import { getSesionActual } from '../../context/sessionStore';
 import { usePickupSocket } from '../../hooks/usePickupSocket';
@@ -16,6 +16,7 @@ import { useCollectorTracker } from '../../hooks/useCollectorTracker';
 import { SectionCard, StatusBadge, StepIndicator } from '../../components/CommonComponents';
 import { AsignarGestorPanel } from '../../components/AsignarGestorPanel';
 import { MapboxCanvas } from '../../components/MapboxCanvas';
+import { mostrarAlerta } from '../../utils/alerta';
 
 // --- Catálogos y constantes ---
 
@@ -113,7 +114,7 @@ export function RecyclingPointsScreen({ navigation }) {
       <View className="px-4 pt-12 pb-3 bg-white border-b border-slate-100">
         <Text className="text-xl font-bold text-slate-900">Puntos de reciclaje</Text>
         <Text className="text-xs text-slate-500">
-          {loading ? 'Actualizando puntos...' : 'Puntos disponibles a tu ubicación en Buenaventura'}
+          {loading ? 'Actualizando puntos...' : 'Puntos disponibles en Buenaventura'}
         </Text>
       </View>
 
@@ -134,7 +135,7 @@ export function RecyclingPointsScreen({ navigation }) {
             </View>
           </View>
           <Text className="text-xs text-slate-500 mt-1">
-            A {selected.distanceKm ?? 0.8} km de tu ubicación · {selected.address}
+            {selected.address}
           </Text>
 
           <TouchableOpacity
@@ -179,16 +180,10 @@ export function PointDetailScreen({ route, navigation }) {
         <Text className="text-xs font-bold text-slate-700 mt-3">Ubicación:</Text>
         <Text className="text-sm text-slate-600 mt-0.5">{point.address}</Text>
 
-        <Text className="text-xs font-bold text-slate-700 mt-3">Distancia:</Text>
-        <Text className="text-sm text-slate-600 mt-0.5">
-          {point.distanceKm ?? 0.8} km desde tu ubicación
-        </Text>
-
         <TouchableOpacity
           onPress={() =>
-            Alert.alert(
-              'Ruta hacia el punto',
-              `Coordenadas Mapbox: [${point.lng}, ${point.lat}] en ${point.address}`
+            Linking.openURL(
+              `https://www.google.com/maps/dir/?api=1&destination=${point.lat},${point.lng}`
             )
           }
           className="mt-5 py-3.5 rounded-xl bg-brand-primary items-center"
@@ -205,7 +200,7 @@ export function CreatePickupWizard({ navigation }) {
   const [step, setStep] = useState(1);
   const [wasteType, setWasteType] = useState('recyclable');
   const [quantityLevel, setQuantityLevel] = useState('low');
-  const [address, setAddress] = useState('Barrio Pueblo Nuevo, Calle 5 #12-30');
+  const [address, setAddress] = useState('');
   const [description, setDescription] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [createdPickup, setCreatedPickup] = useState(null);
@@ -227,7 +222,7 @@ export function CreatePickupWizard({ navigation }) {
       setCreatedPickup(created);
       setStep(4);
     } catch (err) {
-      Alert.alert('Error al enviar', err.message || 'Verifica la conexión con el servidor.');
+      mostrarAlerta('Error al enviar', err.message || 'Verifica la conexión con el servidor.');
     } finally {
       setSubmitting(false);
     }
@@ -349,6 +344,7 @@ export function CreatePickupWizard({ navigation }) {
             <TextInput
               value={address}
               onChangeText={setAddress}
+              placeholder="Ej: Barrio Pueblo Nuevo, Calle 5 #12-30"
               className="bg-brand-surface border border-slate-200 rounded-xl px-3 py-2.5 text-sm text-slate-900"
             />
 
@@ -365,7 +361,11 @@ export function CreatePickupWizard({ navigation }) {
           </SectionCard>
 
           <TouchableOpacity
-            onPress={() => setStep(3)}
+            onPress={() =>
+              address.trim()
+                ? setStep(3)
+                : mostrarAlerta('Falta la dirección', 'Escribe dónde recogemos los residuos.')
+            }
             className="py-3.5 rounded-xl bg-brand-primary items-center"
           >
             <Text className="text-white font-bold">Siguiente</Text>
@@ -438,7 +438,7 @@ export function CreatePickupWizard({ navigation }) {
           <Text className="text-xs text-slate-500 text-center mt-1">{createdPickup.address}</Text>
 
           <TouchableOpacity
-            onPress={() => navigation.navigate('CitizenTabs', { screen: 'Solicitudes' })}
+            onPress={() => navigation.navigate('MainTabs', { screen: 'Solicitudes' })}
             className="mt-6 w-full py-3.5 rounded-xl bg-brand-primary items-center"
           >
             <Text className="text-white font-bold">Ver mis solicitudes</Text>
@@ -565,7 +565,8 @@ export function MyPickupsScreen({ navigation }) {
       </View>
 
       <ScrollView
-        className="flex-1 px-4"
+        className="flex-1"
+        contentContainerStyle={{ paddingHorizontal: 16 }}
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={loadPickups} />}
       >
         {loadError ? (
@@ -688,12 +689,15 @@ export function PickupDetailScreen({ route, navigation }) {
 
   const [pickup, setPickup] = useState(null);
   const [updatingStatus, setUpdatingStatus] = useState(false);
+  const [loadError, setLoadError] = useState(null);
 
   const loadDetail = useCallback(async () => {
     try {
       const data = await pickupsApi.getById(pickupId);
       setPickup(data);
-    } catch (_) {}
+    } catch (err) {
+      setLoadError(err.message);
+    }
   }, [pickupId]);
 
   useEffect(() => {
@@ -714,7 +718,7 @@ export function PickupDetailScreen({ route, navigation }) {
   const esMia = isGestor && String(pickup?.gestorId ?? '') === String(user?.id ?? '');
 
   // Mientras la solicitud está en proceso, el gestor comparte su ubicación cada 10 s
-  const { isTracking, lastSentAt } = useCollectorTracker({
+  const { isTracking, lastSentAt, locationError } = useCollectorTracker({
     enabled: esMia && pickup?.status === 'in_progress',
     routeId: pickup?.routeId,
     activePickupId: pickup?.id,
@@ -726,9 +730,9 @@ export function PickupDetailScreen({ route, navigation }) {
     try {
       await pickupsApi.updateStatus(pickup.id, nextStatus, { reason });
       await loadDetail();
-      Alert.alert('Estado actualizado', 'La solicitud cambió de estado correctamente.');
+      mostrarAlerta('Estado actualizado', 'La solicitud cambió de estado correctamente.');
     } catch (err) {
-      Alert.alert('Error al cambiar estado', err.message || 'No se pudo actualizar el estado.');
+      mostrarAlerta('Error al cambiar estado', err.message || 'No se pudo actualizar el estado.');
     } finally {
       setUpdatingStatus(false);
     }
@@ -740,7 +744,7 @@ export function PickupDetailScreen({ route, navigation }) {
         <TouchableOpacity onPress={() => navigation.goBack()}>
           <Text className="text-brand-primary font-semibold">&lt; Volver</Text>
         </TouchableOpacity>
-        <Text className="mt-6 text-slate-500">Cargando solicitud...</Text>
+        <Text className="mt-6 text-slate-500">{loadError || 'Cargando solicitud...'}</Text>
       </View>
     );
   }
@@ -793,11 +797,19 @@ export function PickupDetailScreen({ route, navigation }) {
         <SectionCard className="mb-4">
           <Text className="text-sm font-bold text-slate-900 mb-2">Gestión de solicitud</Text>
 
-          <AsignarGestorPanel solicitud={pickup} onActualizado={loadDetail} />
+          {abierta ? (
+            <AsignarGestorPanel solicitud={pickup} onActualizado={loadDetail} />
+          ) : (
+            <Text className="text-xs text-slate-500">
+              Esta solicitud ya está {pickup.status === 'completed' ? 'atendida' : 'cancelada'}.
+            </Text>
+          )}
 
-          <Text className="text-xs font-bold text-slate-700 mt-4 mb-2">Cambiar estado:</Text>
+          {abierta && (
+            <Text className="text-xs font-bold text-slate-700 mt-4 mb-2">Cambiar estado:</Text>
+          )}
           <View className="flex-row flex-wrap gap-2">
-            {STATUS_ACTIONS.map((act) => {
+            {(abierta ? STATUS_ACTIONS : []).map((act) => {
               const active = pickup.status === act.key;
               return (
                 <TouchableOpacity
@@ -853,7 +865,9 @@ export function PickupDetailScreen({ route, navigation }) {
               {pickup.status === 'in_progress' && (
                 <>
                   <Text className="text-xs text-slate-600 mb-2">
-                    {isTracking
+                    {locationError
+                      ? locationError
+                      : isTracking
                       ? `Compartiendo tu ubicación cada 10 s${
                           lastSentAt ? ` (último envío ${new Date(lastSentAt).toLocaleTimeString()})` : ''
                         }`
@@ -918,14 +932,32 @@ export function PickupDetailScreen({ route, navigation }) {
 
 export function CitizenHomeScreen({ navigation }) {
   const { user, logout, updateUserProfile } = useAuth();
-  const [summary, setSummary] = useState(null);
+  const [recientes, setRecientes] = useState([]);
+
+  const cargarRecientes = useCallback(() => {
+    pickupsApi
+      .list({ userId: user?.id })
+      .then((res) => setRecientes(res.items.slice(0, 3)))
+      .catch(() => {});
+  }, [user?.id]);
 
   useEffect(() => {
-    metricasApi
-      .resumen()
-      .then((data) => setSummary(data ?? {}))
-      .catch(() => setSummary({}));
-  }, []);
+    cargarRecientes();
+  }, [cargarRecientes]);
+
+  usePickupSocket({
+    onEvent: (ev) => {
+      if (ev.type === 'pickup:status_changed' || ev.type === 'pickup:created') cargarRecientes();
+    },
+  });
+
+  async function cambiarZona(zona) {
+    try {
+      await updateUserProfile({ zona });
+    } catch (err) {
+      mostrarAlerta('No se pudo cambiar la zona', err.message);
+    }
+  }
 
   const displayName = user?.nombre || user?.name || 'Ciudadano';
   const displayEmail = user?.correo || user?.email || 'Sin correo';
@@ -963,12 +995,21 @@ export function CitizenHomeScreen({ navigation }) {
       </SectionCard>
 
       <SectionCard className="mb-4">
-        <Text className="text-sm font-bold text-slate-900 mb-2">Notificaciones recientes</Text>
-        {(summary?.notifications || []).slice(0, 3).map((n) => (
-          <View key={n.id} className="py-2 border-b border-slate-100">
-            <Text className="text-xs font-semibold text-slate-800">{n.title}</Text>
-            <Text className="text-[11px] text-slate-400">{n.timeLabel}</Text>
-          </View>
+        <Text className="text-sm font-bold text-slate-900 mb-2">Tus últimas solicitudes</Text>
+        {recientes.length === 0 && (
+          <Text className="text-xs text-slate-500">Aún no tienes solicitudes.</Text>
+        )}
+        {recientes.map((p) => (
+          <TouchableOpacity
+            key={p.id}
+            onPress={() => navigation.navigate('PickupDetail', { pickupId: p.id })}
+            className="py-2 flex-row items-center justify-between"
+          >
+            <Text className="text-xs font-semibold text-slate-800">
+              {p.code} · {p.wasteLabel}
+            </Text>
+            <StatusBadge status={p.status} />
+          </TouchableOpacity>
         ))}
       </SectionCard>
 
@@ -976,15 +1017,25 @@ export function CitizenHomeScreen({ navigation }) {
         <Text className="text-sm font-bold text-slate-900 mb-2">Mi perfil</Text>
         <Text className="text-xs text-slate-600">Correo: {displayEmail}</Text>
         <Text className="text-xs text-slate-600 mt-1">Zona: {currentZone}</Text>
-        <TouchableOpacity
-          onPress={() => {
-            const nextZone = currentZone === 'Pueblo Nuevo' ? 'Zona Centro' : 'Pueblo Nuevo';
-            updateUserProfile({ zona: nextZone, zone: nextZone });
-          }}
-          className="mt-3 py-2.5 rounded-xl bg-brand-mint items-center"
-        >
-          <Text className="text-xs font-bold text-brand-primary">Guardar cambios de zona</Text>
-        </TouchableOpacity>
+        <View className="flex-row flex-wrap gap-2 mt-3">
+          {['Pueblo Nuevo', 'Zona Centro', 'La Playita'].map((z) => (
+            <TouchableOpacity
+              key={z}
+              onPress={() => cambiarZona(z)}
+              className={`px-3 py-2 rounded-xl ${
+                z === currentZone ? 'bg-brand-primary' : 'bg-brand-mint'
+              }`}
+            >
+              <Text
+                className={`text-xs font-bold ${
+                  z === currentZone ? 'text-white' : 'text-brand-primary'
+                }`}
+              >
+                {z}
+              </Text>
+            </TouchableOpacity>
+          ))}
+        </View>
       </SectionCard>
     </ScrollView>
   );

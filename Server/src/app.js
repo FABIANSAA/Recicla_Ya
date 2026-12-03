@@ -1,6 +1,7 @@
 const express = require('express');
 const cors = require('cors');
 const errorHandler = require('./middlewares/errorHandler');
+const { autenticar } = require('./middlewares/autenticar');
 
 const authRoutes = require('./modules/auth/auth.routes');
 const centersRoutes = require('./modules/centers/centers.routes');
@@ -14,6 +15,8 @@ app.use(cors());
 app.use(express.json());
 
 app.use('/api/autenticacion', authRoutes);
+// Todo lo que sigue exige haber iniciado sesión
+app.use('/api', autenticar);
 app.use('/api/centros', centersRoutes);
 app.use('/api/metricas', metricsRoutes);
 app.use('/api/solicitudes', pickupsRoutes);

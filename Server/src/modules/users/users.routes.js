@@ -6,6 +6,9 @@ const router = express.Router();
 // Actualizar la zona de un usuario
 router.patch('/:id/zona', async (req, res, next) => {
   try {
+    if (req.usuario.rol !== 'administrador' && req.usuario.id !== req.params.id) {
+      return res.status(403).json({ error: 'Solo puedes cambiar tu propia zona.' });
+    }
     const zona = String(req.body?.zona || '').trim();
     if (!zona) return res.status(400).json({ error: 'La zona es obligatoria.' });
 

@@ -5,12 +5,30 @@ import {
   TextInput,
   TouchableOpacity,
   ScrollView,
-  Alert,
   StyleSheet,
 } from 'react-native';
 import { ENABLE_DEMO_LOGIN } from '../../config/env';
 import { useAuth } from '../../context/AuthContext';
+import { mostrarAlerta } from '../../utils/alerta';
 import { COLORS, uiStyles } from '../../styles/theme';
+
+// Ejecuta el envío de un formulario: bloquea el botón y muestra el error si falla
+function useEnvio() {
+  const [loading, setLoading] = useState(false);
+
+  async function enviar(accion) {
+    setLoading(true);
+    try {
+      await accion();
+    } catch (err) {
+      mostrarAlerta('No se pudo continuar', err.message);
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  return { loading, enviar };
+}
 
 export function WelcomeScreen({ navigation }) {
   return (
@@ -51,21 +69,22 @@ export function WelcomeScreen({ navigation }) {
 }
 
 export function LoginScreen({ navigation }) {
-  const { login, loading } = useAuth();
+  const { login } = useAuth();
+  const { loading, enviar } = useEnvio();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [showPass, setShowPass] = useState(false);
 
   async function handleLogin() {
-    if (!email.trim()) {
-      Alert.alert('Campo requerido', 'Ingresa tu correo o usuario.');
+    if (!email.trim() || !password) {
+      mostrarAlerta('Campos requeridos', 'Ingresa tu correo y tu contraseña.');
       return;
     }
-    await login({ email, password });
+    await enviar(() => login({ email, password }));
   }
 
   async function handleQuick(role) {
-    await login({ quickRole: role });
+    await enviar(() => login({ quickRole: role }));
   }
 
   return (
@@ -79,11 +98,13 @@ export function LoginScreen({ navigation }) {
         Accede para ubicar puntos y pedir recolecciones.
       </Text>
 
-      <Text style={styles.label}>Correo o usuario</Text>
+      <Text style={styles.label}>Correo electrónico</Text>
       <TextInput
         value={email}
         onChangeText={setEmail}
         placeholder="correo@ejemplo.com"
+        autoCapitalize="none"
+        keyboardType="email-address"
         style={[uiStyles.input, { marginBottom: 14 }]}
       />
 
@@ -102,7 +123,10 @@ export function LoginScreen({ navigation }) {
       </View>
 
       <TouchableOpacity
-        onPress={() => Alert.alert('Recuperación', 'Enlace enviado a tu correo registrado.')}
+        onPress={() => mostrarAlerta(
+            'Recuperación',
+            'Aún no está disponible en la app. Pide ayuda al administrador.'
+          )}
         style={{ alignSelf: 'flex-end', marginBottom: 18 }}
       >
         <Text style={styles.backLink}>¿Olvidaste tu contraseña?</Text>
@@ -149,17 +173,22 @@ export function LoginScreen({ navigation }) {
 }
 
 export function RegisterScreen({ navigation }) {
-  const { register, loading } = useAuth();
+  const { register } = useAuth();
+  const { loading, enviar } = useEnvio();
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
 
   async function handleRegister() {
     if (!name.trim() || !email.trim() || !password.trim()) {
-      Alert.alert('Campos incompletos', 'Completa nombre, correo y contraseña.');
+      mostrarAlerta('Campos incompletos', 'Completa nombre, correo y contraseña.');
       return;
     }
-    await register({ name, email, password });
+    if (password.length < 6) {
+      mostrarAlerta('Contraseña muy corta', 'Usa al menos 6 caracteres.');
+      return;
+    }
+    await enviar(() => register({ name, email, password }));
   }
 
   return (
@@ -185,7 +214,9 @@ export function RegisterScreen({ navigation }) {
       <TextInput
         value={email}
         onChangeText={setEmail}
-        placeholder=""
+        placeholder="correo@ejemplo.com"
+        autoCapitalize="none"
+        keyboardType="email-address"
         style={[uiStyles.input, { marginBottom: 14 }]}
       />
 

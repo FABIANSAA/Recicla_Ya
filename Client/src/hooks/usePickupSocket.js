@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { WS_BASE_URL } from '../config/env';
+import { abrirSocket, SESION_INVALIDA } from '../api/socket';
 
 /**
  * Conexión WebSocket para seguir solicitudes en vivo.
@@ -30,7 +30,7 @@ export function usePickupSocket(opciones = {}) {
     let activo = true;
 
     function conectar() {
-      ws = new WebSocket(WS_BASE_URL);
+      ws = abrirSocket();
       wsRef.current = ws;
 
       ws.onopen = () => {
@@ -51,10 +51,10 @@ export function usePickupSocket(opciones = {}) {
         }
         onEventRef.current?.(msg);
       };
-      ws.onclose = () => {
+      ws.onclose = (ev) => {
         if (!activo) return;
         setConnected(false);
-        reconectarTimer = setTimeout(conectar, 3000);
+        if (ev.code !== SESION_INVALIDA) reconectarTimer = setTimeout(conectar, 3000);
       };
     }
 

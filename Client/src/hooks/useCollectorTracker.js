@@ -1,11 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
 import * as Location from 'expo-location';
-import { TRACKING_INTERVAL_MS, WS_BASE_URL } from '../config/env';
+import { TRACKING_INTERVAL_MS } from '../config/env';
+import { abrirSocket, SESION_INVALIDA } from '../api/socket';
 
 export function useCollectorTracker({ enabled, routeId, activePickupId, onAck }) {
   const [isTracking, setIsTracking] = useState(false);
   const [lastSentAt, setLastSentAt] = useState(null);
   const [lastCoords, setLastCoords] = useState(null);
+  const [locationError, setLocationError] = useState(null);
   const socketRef = useRef(null);
 
   useEffect(() => {
@@ -26,22 +28,27 @@ export function useCollectorTracker({ enabled, routeId, activePickupId, onAck })
     const sendTick = async (ws) => {
       if (!ws || ws.readyState !== WebSocket.OPEN) return;
 
-      let lat = 3.8822;
-      let lng = -77.0745;
+      let lat;
+      let lng;
 
+      // Sin ubicación real no se envía nada: el ciudadano vería un recorrido falso
       try {
         const perm = await Location.requestForegroundPermissionsAsync();
-        if (perm.status === 'granted') {
-          const pos = await Location.getCurrentPositionAsync({
-            accuracy: Location.Accuracy.Balanced,
-          });
-          lat = pos.coords.latitude;
-          lng = pos.coords.longitude;
+        if (perm.status !== 'granted') {
+          if (isMounted) setLocationError('Activa el permiso de ubicación para compartir tu recorrido.');
+          return;
         }
+        const pos = await Location.getCurrentPositionAsync({
+          accuracy: Location.Accuracy.Balanced,
+        });
+        lat = pos.coords.latitude;
+        lng = pos.coords.longitude;
       } catch (_) {
-        lat = 3.8815 + (Math.random() - 0.5) * 0.004;
-        lng = -77.0785 + (Math.random() - 0.5) * 0.004;
+        if (isMounted) setLocationError('No se pudo obtener tu ubicación.');
+        return;
       }
+      if (!isMounted || ws.readyState !== WebSocket.OPEN) return;
+      setLocationError(null);
 
       const sentAt = new Date().toISOString();
       const payload = {
@@ -60,7 +67,7 @@ export function useCollectorTracker({ enabled, routeId, activePickupId, onAck })
     };
 
     const startSocket = () => {
-      const ws = new WebSocket(WS_BASE_URL);
+      const ws = abrirSocket();
       socketRef.current = ws;
 
       ws.onopen = () => {
@@ -77,11 +84,11 @@ export function useCollectorTracker({ enabled, routeId, activePickupId, onAck })
         } catch (_) {}
       };
 
-      ws.onclose = () => {
+      ws.onclose = (ev) => {
         if (!isMounted) return;
         setIsTracking(false);
         clearInterval(intervalId);
-        reconnectId = setTimeout(startSocket, 5000);
+        if (ev.code !== SESION_INVALIDA) reconnectId = setTimeout(startSocket, 5000);
       };
     };
 
@@ -98,5 +105,5 @@ export function useCollectorTracker({ enabled, routeId, activePickupId, onAck })
     };
   }, [enabled, routeId, activePickupId]);
 
-  return { isTracking, lastSentAt, lastCoords };
+  return { isTracking, lastSentAt, lastCoords, locationError };
 }

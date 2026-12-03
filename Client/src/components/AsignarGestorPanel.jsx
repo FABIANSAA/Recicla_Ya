@@ -1,14 +1,7 @@
 import React, { useEffect, useState } from 'react';
-import { View, Text, TouchableOpacity, ActivityIndicator, Platform, Alert } from 'react-native';
-import { autenticacionApi, pickupsApi, solicitudesApi } from '../api/reciclayaApi';
-
-function notificar(titulo, detalle) {
-  if (Platform.OS === 'web' && typeof window !== 'undefined' && typeof window.alert === 'function') {
-    window.alert(`${titulo}: ${detalle}`);
-  } else {
-    Alert.alert(titulo, detalle);
-  }
-}
+import { View, Text, TouchableOpacity, ActivityIndicator } from 'react-native';
+import { autenticacionApi, solicitudesApi } from '../api/reciclayaApi';
+import { mostrarAlerta } from '../utils/alerta';
 
 function obtenerGestorActualId(solicitud) {
   return (
@@ -20,19 +13,6 @@ function obtenerGestorActualId(solicitud) {
     solicitud?.gestor?.id ??
     null
   );
-}
-
-async function ejecutarAsignacion({ solicitud, gestorId, rutaId }) {
-  if (typeof solicitudesApi?.asignarGestor === 'function') {
-    return solicitudesApi.asignarGestor(solicitud.id, gestorId, rutaId, 'en_proceso');
-  }
-  if (typeof solicitudesApi?.asignarRuta === 'function') {
-    return solicitudesApi.asignarRuta(solicitud.id, rutaId, gestorId, 'en_proceso');
-  }
-  if (typeof pickupsApi?.assignManager === 'function') {
-    return pickupsApi.assignManager(solicitud.id, gestorId, solicitud.zone || solicitud.zona || null);
-  }
-  throw new Error('No se encontró ningún método de asignación en reciclayaApi.js');
 }
 
 export function AsignarGestorPanel({ solicitud, onActualizado }) {
@@ -90,30 +70,26 @@ export function AsignarGestorPanel({ solicitud, onActualizado }) {
     if (!solicitud?.id) {
       const msg = 'No se encontró el ID de la solicitud.';
       setFeedback({ tipo: 'error', texto: msg });
-      notificar('Atención', msg);
+      mostrarAlerta('Atención', msg);
       return;
     }
 
     if (!gestorSeleccionado) {
       const msg = 'Selecciona un gestor antes de asignar.';
       setFeedback({ tipo: 'error', texto: msg });
-      notificar('Atención', msg);
+      mostrarAlerta('Atención', msg);
       return;
     }
 
     try {
       setGuardando(true);
-      await ejecutarAsignacion({
-        solicitud,
-        gestorId: gestorSeleccionado,
-        // null: el servidor toma la ruta activa del gestor elegido
-        // (si se enviara la ruta anterior, al reasignar quedaría la ruta del gestor viejo)
-        rutaId: null,
-      });
+      // Ruta null: el servidor toma la ruta activa del gestor elegido
+      // (si se enviara la ruta anterior, al reasignar quedaría la ruta del gestor viejo)
+      await solicitudesApi.asignarRuta(solicitud.id, null, gestorSeleccionado);
 
       const okMsg = 'La solicitud fue asignada al gestor correctamente.';
       setFeedback({ tipo: 'ok', texto: okMsg });
-      notificar('Listo', okMsg);
+      mostrarAlerta('Listo', okMsg);
 
       if (typeof onActualizado === 'function') {
         await onActualizado();
@@ -121,7 +97,7 @@ export function AsignarGestorPanel({ solicitud, onActualizado }) {
     } catch (err) {
       const errMsg = err?.message || 'No se pudo asignar el gestor';
       setFeedback({ tipo: 'error', texto: errMsg });
-      notificar('Error al asignar', errMsg);
+      mostrarAlerta('Error al asignar', errMsg);
     } finally {
       setGuardando(false);
     }

@@ -81,15 +81,9 @@ export function AuthProvider({ children }) {
 
   async function updateUserProfile({ zona, zone }) {
     const nuevaZona = zona || zone;
-    if (!nuevaZona) return;
+    if (!nuevaZona || !user?.id) return;
+    await autenticacionApi.actualizarZona(user.id, nuevaZona);
     updateZone(nuevaZona);
-    if (user?.id) {
-      try {
-        await autenticacionApi.actualizarZona(user.id, nuevaZona);
-      } catch (_) {
-        // Si falla, el cambio queda solo en esta sesión
-      }
-    }
   }
 
   return (

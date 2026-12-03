@@ -2,19 +2,26 @@ const { pool } = require('../../db/pool');
 const wsHub = require('../../ws/wsHub');
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const esUuid = (v) => UUID_RE.test(String(v || ''));
 
-async function actualizarUbicacionVehiculo({ rutaId, latitud, longitud, solicitudId = null }) {
-  if (!UUID_RE.test(String(rutaId))) return null;
+// Un gestor solo reporta la ubicación de lo suyo; null = sin restricción (administrador)
+const gestorRequerido = (usuario) => (usuario.rol === 'administrador' ? null : usuario.id);
+
+const mensajeUbicacion = (routeId, pickupId, latitud, longitud) => ({
+  type: 'location:update',
+  payload: { routeId, pickupId, lat: latitud, lng: longitud, sentAt: new Date().toISOString() },
+});
+
+async function actualizarUbicacionVehiculo({ rutaId, latitud, longitud, usuario }) {
+  if (!esUuid(rutaId)) return null;
 
   const { rows } = await pool.query(
     `UPDATE rutas_recoleccion
      SET latitud_actual = $1, longitud_actual = $2, estado = 'activa', actualizado_en = NOW()
-     WHERE id = $3
-     RETURNING id, nombre, zona, codigo_vehiculo AS "codigoVehiculo",
-               latitud_actual AS "latitudActual", longitud_actual AS "longitudActual"`,
-    [latitud, longitud, rutaId]
+     WHERE id = $3 AND ($4::uuid IS NULL OR gestor_id = $4::uuid)
+     RETURNING codigo_vehiculo AS "codigoVehiculo"`,
+    [latitud, longitud, rutaId, gestorRequerido(usuario)]
   );
-
   if (!rows.length) return null;
 
   await pool.query(
@@ -24,76 +31,60 @@ async function actualizarUbicacionVehiculo({ rutaId, latitud, longitud, solicitu
     [latitud, longitud, rutaId]
   );
 
-  const payload = {
-    rutaId,
-    codigoVehiculo: rows[0].codigoVehiculo,
-    latitud: Number(latitud),
-    longitud: Number(longitud),
-  };
-
-  // Formato que escuchan los clientes (usePickupSocket)
-  const mensaje = {
-    type: 'location:update',
-    payload: {
-      routeId: rutaId,
-      pickupId: solicitudId,
-      lat: payload.latitud,
-      lng: payload.longitud,
-      sentAt: new Date().toISOString(),
-    },
-  };
-  wsHub.broadcastToRoute(rutaId, mensaje);
-  if (solicitudId) wsHub.broadcastToPickup(solicitudId, mensaje);
-
-  return payload;
+  wsHub.broadcastToRoute(rutaId, mensajeUbicacion(rutaId, null, latitud, longitud));
+  return { rutaId, codigoVehiculo: rows[0].codigoVehiculo, latitud, longitud };
 }
 
-// Si el gestor no tiene ruta registrada, la posición se guarda directo en la solicitud
-// y se avisa a quienes siguen esa solicitud (así el ciudadano igual ve el recorrido)
-async function actualizarUbicacionSolicitud({ solicitudId, latitud, longitud }) {
+// El gestor puede no tener ruta: la posición se guarda también en la solicitud que atiende
+async function actualizarUbicacionSolicitud({ solicitudId, latitud, longitud, usuario }) {
+  if (!esUuid(solicitudId)) return null;
+
   const { rows } = await pool.query(
     `UPDATE solicitudes_recoleccion
      SET latitud_vivo = $1, longitud_vivo = $2, actualizado_en = NOW()
-     WHERE id = $3 AND estado = 'en_proceso'
-     RETURNING id, ruta_id`,
-    [latitud, longitud, solicitudId]
+     WHERE id = $3 AND estado = 'en_proceso' AND ($4::uuid IS NULL OR gestor_id = $4::uuid)
+     RETURNING ruta_id`,
+    [latitud, longitud, solicitudId, gestorRequerido(usuario)]
   );
   if (!rows.length) return null;
 
-  wsHub.broadcastToPickup(solicitudId, {
-    type: 'location:update',
-    payload: {
-      routeId: rows[0].ruta_id,
-      pickupId: solicitudId,
-      lat: Number(latitud),
-      lng: Number(longitud),
-      sentAt: new Date().toISOString(),
-    },
-  });
-  return { rutaId: rows[0].ruta_id, solicitudId, latitud: Number(latitud), longitud: Number(longitud) };
+  const rutaId = rows[0].ruta_id;
+  wsHub.broadcastToPickup(solicitudId, mensajeUbicacion(rutaId, solicitudId, latitud, longitud));
+  return { rutaId, solicitudId, latitud, longitud };
 }
 
 // Entrada desde el WebSocket del gestor: { routeId, pickupId, lat, lng }
-async function ingestLocationUpdate(payload = {}) {
-  const lat = Number(payload.lat ?? payload.latitud);
-  const lng = Number(payload.lng ?? payload.longitud);
-  if (!Number.isFinite(lat) || !Number.isFinite(lng)) {
+async function ingestLocationUpdate(payload, usuario) {
+  if (usuario.rol === 'ciudadano') return { ok: false, error: 'No puedes reportar ubicaciones.' };
+
+  const latitud = payload?.lat;
+  const longitud = payload?.lng;
+  if (!Number.isFinite(latitud) || !Number.isFinite(longitud)) {
     return { ok: false, error: 'Latitud y longitud son obligatorias.' };
   }
 
-  const solicitudId = UUID_RE.test(String(payload.pickupId || '')) ? payload.pickupId : null;
-  const rutaId = payload.routeId ?? payload.rutaId;
-
-  let ubicacion = null;
-  if (UUID_RE.test(String(rutaId || ''))) {
-    ubicacion = await actualizarUbicacionVehiculo({ rutaId, latitud: lat, longitud: lng, solicitudId });
+  const datos = { latitud, longitud, usuario };
+  const ruta = await actualizarUbicacionVehiculo({ ...datos, rutaId: payload.routeId });
+  const solicitud = await actualizarUbicacionSolicitud({ ...datos, solicitudId: payload.pickupId });
+  if (!ruta && !solicitud) {
+    return { ok: false, error: 'Ruta o solicitud en proceso no encontrada.' };
   }
-  if (!ubicacion && solicitudId) {
-    ubicacion = await actualizarUbicacionSolicitud({ solicitudId, latitud: lat, longitud: lng });
-  }
-  if (!ubicacion) return { ok: false, error: 'Ruta o solicitud en proceso no encontrada.' };
-
-  return { ok: true, ...ubicacion, recibidoEn: new Date().toISOString() };
+  return { ok: true, ...ruta, ...solicitud, recibidoEn: new Date().toISOString() };
 }
 
-module.exports = { actualizarUbicacionVehiculo, ingestLocationUpdate };
+// Puede seguir una ruta: el administrador, su gestor o un ciudadano con una solicitud abierta en ella
+async function puedeSeguirRuta(usuario, rutaId) {
+  if (!esUuid(rutaId)) return false;
+  if (usuario.rol === 'administrador') return true;
+  const { rows } = await pool.query(
+    `SELECT 1 FROM rutas_recoleccion WHERE id = $1 AND gestor_id = $2
+     UNION ALL
+     SELECT 1 FROM solicitudes_recoleccion
+     WHERE ruta_id = $1 AND ciudadano_id = $2 AND estado IN ('pendiente', 'en_proceso')
+     LIMIT 1`,
+    [rutaId, usuario.id]
+  );
+  return rows.length > 0;
+}
+
+module.exports = { actualizarUbicacionVehiculo, ingestLocationUpdate, puedeSeguirRuta };

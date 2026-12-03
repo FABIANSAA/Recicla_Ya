@@ -1,14 +1,17 @@
 const express = require('express');
 const { pool } = require('../../db/pool');
+const config = require('../../config/env');
+const { autenticar, permitirRoles } = require('../../middlewares/autenticar');
+const {
+  cifrarContrasena,
+  estaCifrada,
+  verificarContrasena,
+  firmarToken,
+} = require('../../utils/seguridad');
 
 const router = express.Router();
 
-function mapearRol(rol) {
-  if (rol === 'citizen' || rol === 'ciudadano') return 'ciudadano';
-  if (rol === 'manager' || rol === 'gestor') return 'gestor';
-  if (rol === 'admin' || rol === 'administrador') return 'administrador';
-  return rol;
-}
+const ROLES = { citizen: 'ciudadano', manager: 'gestor', admin: 'administrador' };
 
 function formatearUsuario(u) {
   return {
@@ -21,90 +24,90 @@ function formatearUsuario(u) {
   };
 }
 
-// Iniciar sesión (por correo/contraseña o acceso rápido por rol)
+const respuestaSesion = (u) => ({ token: firmarToken(u), usuario: formatearUsuario(u) });
+
+// Iniciar sesión (correo y contraseña, o acceso rápido por rol en desarrollo)
 router.post('/iniciar-sesion', async (req, res, next) => {
   try {
-    const correo = req.body.correo || req.body.email;
-    const contrasena = req.body.contrasena || req.body.password;
     const rolRapido = req.body.rolRapido || req.body.quickRole;
-
-    let resultado;
     if (rolRapido) {
-      const rolNormalizado = mapearRol(rolRapido);
-      resultado = await pool.query(
-        'SELECT * FROM usuarios WHERE rol = $1 ORDER BY creado_en ASC LIMIT 1',
-        [rolNormalizado]
-      );
-    } else {
-      if (!correo) {
-        return res.status(400).json({ error: 'Ingresa tu correo.' });
+      if (!config.demoLogin) {
+        return res.status(403).json({ error: 'El acceso rápido de prueba está desactivado.' });
       }
-      resultado = await pool.query(
-        'SELECT * FROM usuarios WHERE LOWER(correo) = LOWER($1) LIMIT 1',
-        [correo.trim()]
+      const { rows } = await pool.query(
+        'SELECT * FROM usuarios WHERE rol = $1 AND activo = TRUE ORDER BY creado_en ASC LIMIT 1',
+        [ROLES[rolRapido] || rolRapido]
       );
-      if (resultado.rows.length && contrasena && resultado.rows[0].contrasena !== contrasena) {
-        return res.status(401).json({ error: 'Contraseña incorrecta.' });
-      }
+      if (!rows.length) return res.status(401).json({ error: 'No hay usuarios con ese rol.' });
+      return res.json(respuestaSesion(rows[0]));
     }
 
-    if (!resultado.rows.length) {
-      return res.status(401).json({ error: 'Usuario no encontrado en la base de datos.' });
+    const correo = String(req.body.correo || req.body.email || '').trim();
+    const contrasena = String(req.body.contrasena || req.body.password || '');
+    if (!correo || !contrasena) {
+      return res.status(400).json({ error: 'Ingresa tu correo y tu contraseña.' });
     }
 
-    const usuario = formatearUsuario(resultado.rows[0]);
-    res.json({
-      token: `token-pg-${usuario.id}`,
-      usuario,
-    });
+    const { rows } = await pool.query(
+      'SELECT * FROM usuarios WHERE LOWER(correo) = LOWER($1) AND activo = TRUE LIMIT 1',
+      [correo]
+    );
+    const usuario = rows[0];
+    if (!usuario || !(await verificarContrasena(contrasena, usuario.contrasena))) {
+      return res.status(401).json({ error: 'Correo o contraseña incorrectos.' });
+    }
+
+    if (!estaCifrada(usuario.contrasena)) {
+      await pool.query('UPDATE usuarios SET contrasena = $1 WHERE id = $2', [
+        await cifrarContrasena(contrasena),
+        usuario.id,
+      ]);
+    }
+    res.json(respuestaSesion(usuario));
   } catch (err) {
     next(err);
   }
 });
 
-// Registrar nuevo ciudadano en PostgreSQL
-router.post('/registro', async (req, res) => {
+// Registro público: siempre crea ciudadanos
+router.post('/registro', async (req, res, next) => {
   try {
-    const nombre = (req.body.nombre || '').trim();
-    const correo = (req.body.correo || '').trim().toLowerCase();
-    const contrasena = req.body.contrasena || '';
-    const zona = (req.body.zona || 'Zona Centro').trim();
-    const rol = (req.body.rol || 'ciudadano').trim();
+    const nombre = String(req.body.nombre || '').trim();
+    const correo = String(req.body.correo || '').trim().toLowerCase();
+    const contrasena = String(req.body.contrasena || '');
+    const zona = String(req.body.zona || 'Zona Centro').trim();
 
     if (!nombre || !correo || !contrasena) {
       return res.status(400).json({ error: 'Todos los campos son obligatorios.' });
     }
+    if (contrasena.length < 6) {
+      return res.status(400).json({ error: 'La contraseña debe tener al menos 6 caracteres.' });
+    }
 
-    const existe = await pool.query(
-      'SELECT id FROM usuarios WHERE LOWER(correo) = LOWER($1)',
-      [correo]
-    );
-    if (existe.rows.length > 0) {
+    const existe = await pool.query('SELECT id FROM usuarios WHERE LOWER(correo) = $1', [correo]);
+    if (existe.rows.length) {
       return res.status(409).json({ error: 'Este correo ya está registrado.' });
     }
 
-    const resultado = await pool.query(
+    const { rows } = await pool.query(
       `INSERT INTO usuarios (nombre, correo, contrasena, rol, zona)
-       VALUES ($1, $2, $3, $4, $5)
-       RETURNING id, nombre, correo, rol, zona`,
-      [nombre, correo, contrasena, rol, zona]
+       VALUES ($1, $2, $3, 'ciudadano', $4)
+       RETURNING *`,
+      [nombre, correo, await cifrarContrasena(contrasena), zona]
     );
-
-    const usuario = resultado.rows[0];
-    return res.status(201).json({ usuario });
-  } catch (error) {
-    console.error('Error en registro:', error);
-    return res.status(500).json({ error: 'Error al registrar el usuario.' });
+    res.status(201).json(respuestaSesion(rows[0]));
+  } catch (err) {
+    next(err);
   }
 });
 
-// Listar gestores / conductores para asignación de rutas
-router.get('/gestores', async (_req, res, next) => {
+// Listar gestores para asignar solicitudes
+router.get('/gestores', autenticar, permitirRoles('administrador'), async (_req, res, next) => {
   try {
     const { rows } = await pool.query(
       `SELECT id, nombre, correo, rol, zona, placa_vehiculo
        FROM usuarios
-       WHERE rol = 'gestor'
+       WHERE rol = 'gestor' AND activo = TRUE
        ORDER BY nombre ASC`
     );
     res.json({ gestores: rows.map(formatearUsuario) });
